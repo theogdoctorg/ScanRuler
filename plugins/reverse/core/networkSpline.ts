@@ -212,6 +212,54 @@ export function patchNormal(net: PatchNet, u: number, v: number, out: Vec3 = [0,
   return out
 }
 
+/** The patch's normal curvature at (u, v) in the direction w of its
+ *  tangent plane, its normal turned to agree with `side`, 1/mm — positive
+ *  where the patch bends towards `side`. The second derivatives are the
+ *  first's differences, one-sided at the patch's edge: what is read here is
+ *  most often a side's, where a two-sided difference would step off it. */
+export function normalCurvature(net: PatchNet, u: number, v: number, w: Vec3, side: Vec3): number {
+  const h = 1e-4
+  const p: Vec3 = [0, 0, 0]
+  const du: Vec3 = [0, 0, 0]
+  const dv: Vec3 = [0, 0, 0]
+  const at = (uu: number, vv: number, which: 0 | 1): Vec3 => {
+    const a: Vec3 = [0, 0, 0]
+    const b: Vec3 = [0, 0, 0]
+    patchPoint(net, uu, vv, p, a, b)
+    return which === 0 ? a : b
+  }
+  // d/dt of f at t in [0, 1], second order either way.
+  const diff = (f: (t: number) => Vec3, t: number): Vec3 => {
+    const out: Vec3 = [0, 0, 0]
+    if (t - h < 0 || t + h > 1) {
+      const s = t - h < 0 ? 1 : -1
+      const a = f(t), b = f(t + s * h), c = f(t + 2 * s * h)
+      for (let k = 0; k < 3; k++) out[k] = (s * (-3 * a[k] + 4 * b[k] - c[k])) / (2 * h)
+      return out
+    }
+    const a = f(t + h), b = f(t - h)
+    for (let k = 0; k < 3; k++) out[k] = (a[k] - b[k]) / (2 * h)
+    return out
+  }
+  patchPoint(net, u, v, p, du, dv)
+  const suu = diff((t) => at(t, v, 0), u)
+  const svv = diff((t) => at(u, t, 1), v)
+  const suv = diff((t) => at(u, t, 0), v)
+  let n: Vec3 = [du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]]
+  const l = Math.hypot(n[0], n[1], n[2]) || 1
+  const sign = n[0] * side[0] + n[1] * side[1] + n[2] * side[2] < 0 ? -1 : 1
+  n = [(sign * n[0]) / l, (sign * n[1]) / l, (sign * n[2]) / l]
+  const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  // w as a du + b dv, by least squares in the tangent plane.
+  const E = dot(du, du), F = dot(du, dv), G = dot(dv, dv)
+  const det = E * G - F * F
+  if (!(Math.abs(det) > 1e-30)) return 0
+  const a = (G * dot(w, du) - F * dot(w, dv)) / det
+  const b = (E * dot(w, dv) - F * dot(w, du)) / det
+  const I = a * a * E + 2 * a * b * F + b * b * G
+  return I > 0 ? (a * a * dot(suu, n) + 2 * a * b * dot(suv, n) + b * b * dot(svv, n)) / I : 0
+}
+
 /** The Greville abscissae of a cubic of `spans` spans: where each pole
  *  "is" along [0, 1]. */
 export function grevilleOf(spans: number): Float64Array {

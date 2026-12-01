@@ -44,6 +44,17 @@
 //   three, five or six is. A T-junction's curve — one patch's whole side,
 //   a piece of another's — shares no poles with the longer side, and is
 //   held tangent by weight, pole by pole, as a body's face holds a patch.
+// - curvature across a curve asked to be G2: with A₂ and C₂ the second
+//   inner poles either side, λ²(A₂ − 3A₁ + 2B) = C₂ − 3C₁ + 2B — the cross
+//   second derivatives of a clamped uniform cubic, (3 / h²)(P₂ − 3P₁ + 2P₀),
+//   matched after the same reparameterisation as the tangency's λ. With the
+//   tangency held all along the curve the patches' twists agree already, so
+//   this makes the normal curvature the same either side in every
+//   direction: G2. Held by weight — next to a node only on the network's
+//   rim, for where three patches or more meet the rows are the cross
+//   curves' too — and only where both
+//   patches have at least G2_SPANS spans across the curve, so that the
+//   second rows are inner poles of their own and not the far side's.
 //
 // The data's (u, v) come from the map; after each solve every point is
 // projected onto its patch (Gauss–Newton from where it was) and the fit
@@ -56,7 +67,7 @@ import { conjugateGradient, type LinearOperator } from '../../../src/core/fit/sp
 import type { Vec3 } from '../../../src/core/types'
 import type { CellSide, GraphNode, HalfEdge } from './networkCells'
 import { autoSpans, type CurveFit, type CurvePoints, curveSamples, type CurveTrace, DEFAULT_TOLERANCE, endTangent, fitCurve, joinTraces, leavingDirection, reversedPoles, SPANS_MAX, SPANS_MIN } from './networkCurve'
-import { basisAt, curveDerivative, curvePoint, DEGREE, dividedWeights, grevilleOf, type PatchNet, patchNormal, patchPoint } from './networkSpline'
+import { basisAt, curveDerivative, curvePoint, DEGREE, dividedWeights, grevilleOf, normalCurvature, type PatchNet, patchNormal, patchPoint } from './networkSpline'
 
 /** What a slider of 1 means against the data: Fit Surface's own scale. */
 const SMOOTHNESS_SCALE = 1e-2
@@ -118,6 +129,9 @@ const SOLVE_TOLERANCE = 1e-8
 const EDGE_SAMPLES = 24
 /** How many worst points a patch's answer names. */
 const WORST_POINTS = 3
+/** The fewest spans a patch takes across a G2 curve: below it the second
+ *  row of poles in from the curve is the far side's first, or its row. */
+export const G2_SPANS = 3
 
 /** A cell to fit: its four sides in order with it on their left, the
  *  corners, its scan points and their (u, v) from the map. */
@@ -139,6 +153,9 @@ export interface CurveInput {
   trace: CurveTrace
   fit: CurveFit
   crease: boolean
+  /** The patches either side meet curvature-continuous (G2), not only
+   *  tangent. Ignored on a crease. */
+  g2?: boolean
   /** A curve along a body's edge: the edge's points, fitted in place of
    *  the trace. */
   exact?: CurvePoints
@@ -192,6 +209,16 @@ export interface SharedCurve {
   gap: number
   /** The largest angle between the two patches' normals along it, deg. */
   angle: number
+  /** Not on a crease: the largest jump in normal curvature straight across
+   *  it, between the two patches, 1/mm — and that jump as a share of the
+   *  larger of the two curvatures there, or of one over the curve's length
+   *  where both are flatter than that. Over 1 where they bend opposite
+   *  ways. */
+  jump?: number
+  jumpShare?: number
+  /** Asked to be G2 (CurveInput.g2), and held so where both patches had
+   *  the spans for it. */
+  g2?: boolean
   crease: boolean
   /** The curve is the whole side of the first patch and a piece of the
    *  second's: a T-junction's, whose two edges do not share poles — held
@@ -262,18 +289,22 @@ function stripsOf(patches: readonly PatchInput[]): { of: number[][]; count: numb
 
 /** Where pole m (from the side's start) of a patch's side k is in its net,
  *  and the first inner pole in from it. */
-function sidePole(nu: number, nv: number, k: number, s: number): { boundary: [number, number]; inner: [number, number] } {
+function sidePole(nu: number, nv: number, k: number, s: number): { boundary: [number, number]; inner: [number, number]; second: [number, number] } {
   switch (k) {
     case 0:
-      return { boundary: [s, 0], inner: [s, 1] }
+      return { boundary: [s, 0], inner: [s, 1], second: [s, 2] }
     case 1:
-      return { boundary: [nu + 2, s], inner: [nu + 1, s] }
+      return { boundary: [nu + 2, s], inner: [nu + 1, s], second: [nu, s] }
     case 2:
-      return { boundary: [nu + 2 - s, nv + 2], inner: [nu + 2 - s, nv + 1] }
+      return { boundary: [nu + 2 - s, nv + 2], inner: [nu + 2 - s, nv + 1], second: [nu + 2 - s, nv] }
     default:
-      return { boundary: [0, nv + 2 - s], inner: [1, nv + 2 - s] }
+      return { boundary: [0, nv + 2 - s], inner: [1, nv + 2 - s], second: [2, nv + 2 - s] }
   }
 }
+
+/** The spans of a patch's net across its side k: v's along sides 0 and 2,
+ *  u's along 1 and 3. */
+const spansAcross = (net: PatchNet, k: number) => (k % 2 === 0 ? net.nv : net.nu)
 
 /** The patches fitted together — see above. Auto's strips start at
  *  AUTO_START spans and grow only where a patch strays from its points by
@@ -601,6 +632,16 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
     node: number | null
   }
   const ties: Tie[] = []
+  /** The curvature ties: a tangency tie's, and the second rows' poles
+   *  either side, global; next to a corner's row, the corner. */
+  interface G2Tie {
+    tie: Tie
+    a2: number
+    c2: number
+    node: number | null
+  }
+  const g2Ties: G2Tie[] = []
+  const g2Curves = new Set<number>()
   const shared: { curve: number; patches: [number, number]; crease: boolean; sides: [number, number] }[] = []
   for (const [curve, users] of sharedBy) {
     if (users.length !== 2) continue
@@ -617,13 +658,25 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
       const at = (u: { patch: number; side: number; forward: boolean }) => {
         const net = nets[u.patch]
         const s = u.forward ? m : n - 1 - m
-        const { boundary, inner } = sidePole(net.nu, net.nv, u.side, s)
-        return { b: poleBase[u.patch] + boundary[0] * (net.nv + 3) + boundary[1], i: poleBase[u.patch] + inner[0] * (net.nv + 3) + inner[1] }
+        const { boundary, inner, second } = sidePole(net.nu, net.nv, u.side, s)
+        const g = (x: [number, number]) => poleBase[u.patch] + x[0] * (net.nv + 3) + x[1]
+        return { b: g(boundary), i: g(inner), j: g(second) }
       }
       const p = at(P)
       const q = at(Q)
-      ties.push({ curve, a: p.i, c: q.i, b: p.b, exact: !(nearFrom || nearTo), ratio: 1, node: nearFrom ? c.from : nearTo ? c.to : null })
+      const tie: Tie = { curve, a: p.i, c: q.i, b: p.b, exact: !(nearFrom || nearTo), ratio: 1, node: nearFrom ? c.from : nearTo ? c.to : null }
+      ties.push(tie)
+      // Curvature held along the curve; next to a node, only where no more
+      // than the two patches either side stand at it — a node on the
+      // network's rim — for at a node of three patches or more the rows
+      // there are its other curves' too. Next to an irregular corner, not
+      // at all (the layout lets those go).
+      const open = (node: number) => (cornerPatches.get(node) ?? 0) <= 2
+      const reach = (nearFrom && !open(c.from)) || (nearTo && !open(c.to)) ? false : m >= 1 && m <= n - 2
+      const g2Here = c.g2 && reach && spansAcross(nets[P.patch], P.side) >= G2_SPANS && spansAcross(nets[Q.patch], Q.side) >= G2_SPANS
+      if (g2Here) g2Ties.push({ tie, a2: p.j, c2: q.j, node: m <= 2 ? c.from : m >= n - 3 ? c.to : null })
     }
+    if (c.g2) g2Curves.add(curve)
   }
 
   // ---- the patches beside a body's face, tangent to it --------------------------
@@ -680,6 +733,8 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
     coef: Float64Array
     /** The ties held by weight: global poles a and c, and b. */
     soft: Tie[]
+    /** The curvature ties, all held by weight. */
+    g2: G2Tie[]
   }
   const layout = (tied: boolean): Layout => {
     const base = Float64Array.from(allPoles)
@@ -713,7 +768,7 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
         coef[g * 3 + c] = 1
       }
     }
-    return { count: k, base, z, coef, soft }
+    return { count: k, base, z, coef, soft, g2: tied ? g2Ties.filter((t) => ties.includes(t.tie) && !(t.node !== null && irregular.has(t.node))) : [] }
   }
 
   // Each patch's normal equations over its own poles: a band of 7 × 7 a
@@ -793,6 +848,20 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
           G[t.c * 3 + c] += w * r
         }
       }
+      // The curvature tie, λ²A₂ − 3λ²A₁ − C₂ + 3C₁ + 2(λ² − 1)B, B a
+      // constant; weighed against the sum of its factors' squares, as the
+      // tangency's is.
+      for (const t of lay.g2) {
+        const l2 = t.tie.ratio * t.tie.ratio
+        const w = tiesWeight / (10 * (l2 * l2 + 1))
+        for (let c = 0; c < 3; c++) {
+          const r = l2 * (y[t.a2 * 3 + c] - 3 * y[t.tie.a * 3 + c]) - y[t.c2 * 3 + c] + 3 * y[t.tie.c * 3 + c] + (withConstants ? 2 * (l2 - 1) * allPoles[t.tie.b * 3 + c] : 0)
+          G[t.a2 * 3 + c] += w * l2 * r
+          G[t.tie.a * 3 + c] -= 3 * w * l2 * r
+          G[t.c2 * 3 + c] -= w * r
+          G[t.tie.c * 3 + c] += 3 * w * r
+        }
+      }
       for (const row of faceRows) {
         const p = row.pole * 3
         const r = row.n[0] * y[p] + row.n[1] * y[p + 1] + row.n[2] * y[p + 2] - (withConstants ? row.rhs : 0)
@@ -840,6 +909,16 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
       for (let c = 0; c < 3; c++) {
         const z = lay.z[row.pole * 3 + c]
         if (z >= 0) diagonal[z] += tiesWeight * (row.n[c] * lay.coef[row.pole * 3 + c]) ** 2
+      }
+    }
+    for (const t of lay.g2) {
+      const l2 = t.tie.ratio * t.tie.ratio
+      const w = tiesWeight / (10 * (l2 * l2 + 1))
+      for (const [pole, factor] of [[t.a2, l2], [t.tie.a, -3 * l2], [t.c2, -1], [t.tie.c, 3]] as const) {
+        for (let c = 0; c < 3; c++) {
+          const z = lay.z[pole * 3 + c]
+          if (z >= 0) diagonal[z] += w * (factor * lay.coef[pole * 3 + c]) ** 2
+        }
       }
     }
     const op: LinearOperator = {
@@ -1018,7 +1097,8 @@ function fitAt(input: NetworkFitInput, strips: Strips, stripSpans: readonly numb
   const sharedOut: SharedCurve[] = shared.map((s) => {
     const c = curveOf.get(s.curve)!
     const reach = 2 / fits.get(s.curve)!.spans
-    const { nearFrom, nearTo, ...reading } = edgeReading(s, fitted, irregular.has(c.from) ? reach : 0, irregular.has(c.to) ? reach : 0)
+    const { nearFrom, nearTo, ...edge } = edgeReading(s, fitted, irregular.has(c.from) ? reach : 0, irregular.has(c.to) ? reach : 0)
+    const reading: SharedCurve = g2Curves.has(s.curve) && !s.crease ? { ...edge, g2: g2Ties.some((t) => t.tie.curve === s.curve && ties.includes(t.tie)) } : edge
     if (irregular.has(c.from) && !s.crease) nearCorner.set(c.from, Math.max(nearCorner.get(c.from) ?? 0, nearFrom))
     if (irregular.has(c.to) && !s.crease) nearCorner.set(c.to, Math.max(nearCorner.get(c.to) ?? 0, nearTo))
     return reading
@@ -1560,7 +1640,44 @@ function edgeReading(s: { curve: number; patches: [number, number]; crease: bool
     if (skipFrom > 0) nearFrom = Math.max(nearFrom, angleAt((skipFrom * k) / EDGE_SAMPLES))
     if (skipTo > 0) nearTo = Math.max(nearTo, angleAt(1 - (skipTo * k) / EDGE_SAMPLES))
   }
-  return { curve: s.curve, patches: s.patches, gap, angle, crease: s.crease, nearFrom, nearTo }
+  if (s.crease) return { curve: s.curve, patches: s.patches, gap, angle, crease: s.crease, nearFrom, nearTo }
+  // The curvature either side straight across the curve, at the samples
+  // clear of its ends (and of an irregular corner's reach): w the
+  // direction in the two patches' common tangent plane square to the
+  // curve.
+  let length = 0
+  const prev: Vec3 = [0, 0, 0]
+  const tangent: Vec3 = [0, 0, 0]
+  const readings: { kp: number; kq: number }[] = []
+  for (let k = 0; k <= EDGE_SAMPLES; k++) {
+    const t = k / EDGE_SAMPLES
+    const [up, vp] = onSide(s.sides[0], forwardP ? t : 1 - t)
+    patchPoint(P.net, up, vp, pp)
+    if (k > 0) length += Math.hypot(pp[0] - prev[0], pp[1] - prev[1], pp[2] - prev[2])
+    prev[0] = pp[0]
+    prev[1] = pp[1]
+    prev[2] = pp[2]
+    if (k === 0 || k === EDGE_SAMPLES || t < skipFrom || t > 1 - skipTo) continue
+    const [uq, vq] = onSide(s.sides[1], forwardQ ? t : 1 - t)
+    const ahead: Vec3 = [0, 0, 0]
+    const [ua, va] = onSide(s.sides[0], forwardP ? t + 1e-4 : 1 - t - 1e-4)
+    patchPoint(P.net, ua, va, ahead)
+    for (let c = 0; c < 3; c++) tangent[c] = ahead[c] - pp[c]
+    patchNormal(P.net, up, vp, np)
+    const w: Vec3 = [np[1] * tangent[2] - np[2] * tangent[1], np[2] * tangent[0] - np[0] * tangent[2], np[0] * tangent[1] - np[1] * tangent[0]]
+    const lw = Math.hypot(w[0], w[1], w[2])
+    if (!(lw > 0)) continue
+    for (let c = 0; c < 3; c++) w[c] /= lw
+    readings.push({ kp: normalCurvature(P.net, up, vp, w, np), kq: normalCurvature(Q.net, uq, vq, w, np) })
+  }
+  let jump = 0
+  let jumpShare = 0
+  for (const { kp, kq } of readings) {
+    const d = Math.abs(kp - kq)
+    jump = Math.max(jump, d)
+    jumpShare = Math.max(jumpShare, d / Math.max(Math.abs(kp), Math.abs(kq), 1 / Math.max(length, 1e-9)))
+  }
+  return { curve: s.curve, patches: s.patches, gap, angle, jump, jumpShare, crease: s.crease, nearFrom, nearTo }
 }
 
 /** The parameter of a curve's point nearest x: the nearest of a few

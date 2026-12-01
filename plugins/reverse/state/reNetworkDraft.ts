@@ -410,6 +410,21 @@ export function removeNode<D extends NetworkDraft>(d: D, nodeId: number): D {
   return edited(d, { curves, nodes, spans, cells: cellsWithNodes(d.cells, nodes) })
 }
 
+/** A curve held curvature-continuous (G2) as well as tangent, or tangent
+ *  only again; or, for `on` given, set so. A crease stays a crease: the
+ *  setting comes back into play when it is made tangent again. */
+export function setG2<D extends NetworkDraft>(d: D, curveId: number, on?: boolean): D {
+  const curves = d.curves.map((c) => {
+    if (c.id !== curveId) return c
+    const want = on ?? c.continuity !== 'G2'
+    if (want) return { ...c, continuity: 'G2' as const }
+    const { continuity: _g, ...rest } = c
+    void _g
+    return rest
+  })
+  return edited(d, { curves })
+}
+
 /** A curve made a crease, or tangent again. */
 export function toggleCrease<D extends NetworkDraft>(d: D, curveId: number): D {
   const curves = d.curves.map((c) => (c.id === curveId ? (c.crease ? (({ crease: _c, ...rest }) => (void _c, rest))(c) : { ...c, crease: true }) : c))

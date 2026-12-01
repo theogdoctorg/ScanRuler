@@ -24,7 +24,7 @@ import type { NetworkReport } from '../core/networkBody'
 import { readCells } from '../core/networkCells'
 import { suggestCreases } from '../core/networkCreases'
 import { type CurveTrace, SPANS_MAX, SPANS_MIN, traceCurve } from '../core/networkCurve'
-import { addCurve, addSeeds, cloneData, emptyNetworkDraft, insertGrip, moveGrip, moveNode, networkDraftOf, networkReady, removeCurve, removeGrip, removeNode, removeSeed, setNetworkFit, setStripSpans, splitCurve, toggleCrease } from '../state/reNetworkDraft'
+import { addCurve, addSeeds, cloneData, emptyNetworkDraft, insertGrip, moveGrip, moveNode, networkDraftOf, networkReady, removeCurve, removeGrip, removeNode, removeSeed, setNetworkFit, setStripSpans, splitCurve, setG2, toggleCrease } from '../state/reNetworkDraft'
 import type { NetworkDraft } from '../state/reTypes'
 import { networkStatus } from '../ui/NetworkEditor'
 import { barOut, bodiesChanged, bodyRows, failures } from './reCommandAnswers'
@@ -50,6 +50,7 @@ const OPEN_SHOWN = 12
 interface CurveIn {
   points: Vec3[]
   crease?: boolean
+  continuity?: 'G1' | 'G2'
   spans?: number
   along?: { body: Ref; edge: EdgePickIn }
   side?: { body: Ref; face: FacePickIn; mode: 'contact' | 'tangent' }
@@ -58,6 +59,8 @@ interface CurveIn {
 type FillIn = 'all' | Vec3[]
 
 const pointIn = vec3('mm, taken to the nearest point of the scan.')
+
+const continuityIn = enumOf(['G1', 'G2'], 'G2: the patches either side meet curvature-continuous as well as tangent — a moulded blend into a flat face, where tangent alone leaves a jump in curvature; G1 (absent): tangent only. A true radius meets its faces tangent only: G2 on its edges pulls the patch off the scan. Ignored on a crease; held only where both patches have 3 spans or more across the curve (reverse.network.read answers g2Held: false where it was not).')
 
 /** An edge pick listed shallow, as facePickIn lists a face: checked when
  *  the command runs. */
@@ -84,6 +87,7 @@ const curveIn = (whole: boolean) =>
     {
       points: arr(pointIn, 'The first end, the grips, the last end, each taken onto the scan; a point within snap of an earlier curve joins it there.', { minItems: 2 }),
       crease: bool('A fold: the patches either side meet at an angle (tangent when left out).'),
+      continuity: continuityIn,
       spans: spansIn,
       along: whole ? alongWhole : alongListed,
       side: whole ? sideWhole : sideListed,
@@ -294,6 +298,7 @@ class Placing {
     // Its own fields on each piece; a piece split later keeps them.
     for (const id of ids) {
       if (input.crease) this.d = toggleCrease(this.d, id)
+      if (input.continuity === 'G2') this.d = setG2(this.d, id, true)
       if (picks.along || picks.side) this.d = { ...this.d, curves: this.d.curves.map((c) => (c.id === id ? { ...c, ...picks } : c)) }
       if (input.spans !== undefined) this.d = { ...this.d, spans: { ...this.d.spans, [String(id)]: input.spans } }
     }
@@ -521,6 +526,7 @@ const placedOut = (pl: Placing, key: 'curves' | 'added'): Json => ({
 interface SetIn {
   curve: number
   crease?: boolean
+  continuity?: 'G1' | 'G2'
   spans?: number | null
   along?: CurveIn['along'] | null
   side?: CurveIn['side'] | null
@@ -553,6 +559,7 @@ const editIn = (whole: boolean) =>
           {
             curve: int('The curve’s id.'),
             crease: bool('true: the patches either side meet at an angle; false: tangent.'),
+            continuity: continuityIn,
             spans: oneOf([spansIn, { type: 'null' }], 'The span count of the strip the curve runs along; null: Auto.'),
             along: oneOf([whole ? alongWhole : alongListed, { type: 'null' }], 'A body’s edge the curve runs along; null lets it go.'),
             side: oneOf([whole ? sideWhole : sideListed, { type: 'null' }], 'A body’s face the patch beside the curve meets; null lets it go.'),
@@ -639,6 +646,7 @@ export const networkEdit: Command<EditIn> = {
     for (const [k, x] of (set ?? []).entries()) {
       const c = pl.d.curves.find((y) => y.id === x.curve)!
       if (x.crease !== undefined && (c.crease === true) !== x.crease) pl.d = toggleCrease(pl.d, x.curve)
+      if (x.continuity !== undefined) pl.d = setG2(pl.d, x.curve, x.continuity === 'G2')
       if (x.spans !== undefined) {
         // Keyed by a curve of the feature's own: a split cell's spokes are
         // made again with every build.
@@ -761,10 +769,11 @@ export const networkRead: Command<{ feature: Ref; detail?: 'brief' | 'full' }> =
           to: c.to,
           via: c.via.map(at4),
           ...(c.crease ? { crease: true } : {}),
+          ...(c.continuity === 'G2' ? { continuity: 'G2' } : {}),
           ...(c.along ? { along: { body: c.along.body, edge: { mid: at4(c.along.edge.mid), length: round3(c.along.edge.length) } } } : {}),
           ...(c.side ? { side: { body: c.side.body, face: { kind: c.side.face.kind, centroid: at4(c.side.face.centroid) }, mode: c.side.mode } } : {}),
           ...(strip !== undefined ? { strip } : {}),
-          ...(sh ? { gap: sig3(sh.gap), ...(sh.crease ? { fold: r4(sh.angle) } : { angle: r4(sh.angle) }) } : {}),
+          ...(sh ? { gap: sig3(sh.gap), ...(sh.crease ? { fold: r4(sh.angle) } : { angle: r4(sh.angle), ...(sh.jump !== undefined ? { jump: sig3(sh.jump), jumpShare: r4(sh.jumpShare ?? 0) } : {}), ...(sh.g2 === false ? { g2Held: false } : {}) }) } : {}),
         }
       }),
       nodes: f.nodes.map((n) => ({ id: n.id, at: at4(n.at), ...(n.corner !== undefined ? { corner: n.corner } : {}) })),

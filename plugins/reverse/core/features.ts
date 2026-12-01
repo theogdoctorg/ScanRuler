@@ -983,6 +983,12 @@ export interface NetworkCurve {
   /** A fold or a parting line: the patches either side meet at an angle.
    *  Absent: they meet tangent. */
   crease?: boolean
+  /** `G2`: the patches either side meet curvature-continuous as well as
+   *  tangent — a moulding's blend into a flat face, where tangent alone
+   *  leaves a jump in curvature a reflection shows. Absent: tangent (G1).
+   *  Ignored on a crease. A true arc meets its neighbours tangent only, and
+   *  is held wrongly by it. */
+  continuity?: 'G2'
   /** The curve runs along a body's edge: its points are the edge's. */
   along?: { body: number; edge: EdgeRef }
   /** The patch beside a body's face meets it there: on its edge (contact)

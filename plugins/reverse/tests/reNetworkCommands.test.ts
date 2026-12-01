@@ -82,7 +82,7 @@ interface Read {
   worstGap: number
   patches: { patch: number; cell: number; rms: number; max: number; net: [number, number]; sides: number[][]; corners: number[] }[]
   cells: { cell: number; sides?: number; patches?: number[]; refused?: string }[]
-  curves: { id: number; from: number; to: number; via: Vec3[]; crease?: true; strip?: number; gap?: number; angle?: number; fold?: number }[]
+  curves: { id: number; from: number; to: number; via: Vec3[]; crease?: true; continuity?: 'G2'; strip?: number; gap?: number; angle?: number; fold?: number; jump?: number; jumpShare?: number; g2Held?: false }[]
   nodes: { id: number; at: Vec3 }[]
   strips: { strip: number; spans: number; auto: boolean; curves: number[] }[]
   openEnds?: unknown[]
@@ -183,6 +183,32 @@ describe('patch network commands', () => {
     expect(out.patches?.length).toBe(3)
     // Emptying every region is refused: a network keeps one.
     expect((await refused('reverse.network.edit', { feature: 'Hood', unfill: 'all' })).message).toMatch(/keeps one at least/)
+  })
+
+  it('holds a curve G2 in one undo step, reads its jump in curvature, and lets it go back to tangent', async () => {
+    const made = await run<Made>('reverse.network.create', { name: 'Hood', curves: grid(), fill: 'all' })
+    const middle = made.curves[1]
+    const jumps = (r: Read) => middle.map((id) => r.curves.find((x) => x.id === id)!)
+    const before = jumps(await run<Read>('reverse.network.read', { feature: 'Hood' }))
+    for (const c of before) {
+      expect(c.continuity).toBeUndefined()
+      expect(c.jump).toBeGreaterThanOrEqual(0)
+    }
+    const steps = undoLabels().length
+    const held = await run<Made>('reverse.network.edit', { feature: 'Hood', set: middle.map((curve) => ({ curve, continuity: 'G2' })) })
+    expect(held.result?.status, held.result?.message).toBe('ok')
+    expect(undoLabels().length).toBe(steps + 1)
+    const after = jumps(await run<Read>('reverse.network.read', { feature: 'Hood' }))
+    after.forEach((c, i) => {
+      expect(c.continuity).toBe('G2')
+      expect(c.g2Held).toBeUndefined()
+      expect(c.angle!).toBeLessThan(0.5)
+      expect(c.jumpShare!).toBeLessThan(0.1)
+      expect(c.jump!).toBeLessThanOrEqual(before[i].jump! + 1e-9)
+    })
+    await run('reverse.network.edit', { feature: 'Hood', set: middle.map((curve) => ({ curve, continuity: 'G1' })) })
+    for (const c of jumps(await run<Read>('reverse.network.read', { feature: 'Hood' }))) expect(c.continuity).toBeUndefined()
+    expect((await refused('reverse.network.edit', { feature: 'Hood', set: [{ curve: middle[0], continuity: 'G3' }] })).code).toBe('invalid_input')
   })
 
   it('adds a curve that joins the network where it lands, fills what it closes, and moves and puts in points', async () => {

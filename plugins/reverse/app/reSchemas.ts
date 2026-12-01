@@ -1012,6 +1012,7 @@ export const FEATURE_IN: Record<string, JsonSchema> = {
             to: int('The node it ends at.'),
             via: arr(vec3(''), 'The grips between its ends, in order; between two points the curve follows the scan.'),
             crease: bool('The patches either side meet at an angle; absent, tangent.'),
+            continuity: enumOf(['G2'], 'G2: the patches either side meet curvature-continuous as well as tangent; absent, tangent only. Ignored on a crease.'),
             along: anyObject('{ body, edge }: it runs along that body’s edge (an edge fingerprint).'),
             side: anyObject('{ body, face, mode: "contact" | "tangent" }: the patch beside it meets that body’s face (a face fingerprint).'),
           },

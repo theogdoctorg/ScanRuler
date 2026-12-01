@@ -27,7 +27,8 @@
 // camera's while the layer has the plain drag.) A click on a patch picks it,
 // Delete takes the picked one out with the edges no other patch has; Shift-
 // click on a curve puts a grip in, Delete takes out what is under the
-// cursor, C makes the curve under it a crease, the wheel over a curve sets
+// cursor, C makes the curve under it a crease, G holds it curvature-
+// continuous (G2) — drawn heavier — the wheel over a curve sets
 // its strip's span count. A drag's moves go to the store once a frame,
 // however many the pointer sends. Fill: a click in a closed region fills
 // it, on a patch picks it, with Ctrl empties it. The creases the scan
@@ -78,6 +79,7 @@ import {
   resetCentre,
   setCellSeeds,
   setStripSpans,
+  setG2,
   setSuggested,
   toggleCrease,
   unplaceCorner,
@@ -369,7 +371,8 @@ export class NetworkLayer {
       const b = this.nodeAt(c.to)
       if (!a || !b) continue
       keep.add(c.id)
-      const key = JSON.stringify([a, c.via, b, c.crease === true])
+      const g2 = c.continuity === 'G2' && c.crease !== true
+      const key = JSON.stringify([a, c.via, b, c.crease === true, g2])
       const had = this.curves.get(c.id)
       if (had && had.key === key) continue
       if (had) this.dropCurve(c.id)
@@ -379,7 +382,7 @@ export class NetworkLayer {
       const points = Float32Array.from(sampleCurve(fit, fit.spans * DRAW_PER_SPAN + 1))
       const geo = new LineGeometry()
       geo.setPositions(points)
-      const { mat, letGo } = this.material(c.along ? (this.bodyColors.get(c.along.body) ?? this.color) : this.color, SECTION_LINE_DEFAULT + 1, c.crease === true)
+      const { mat, letGo } = this.material(c.along ? (this.bodyColors.get(c.along.body) ?? this.color) : this.color, SECTION_LINE_DEFAULT + (g2 ? 2.5 : 1), c.crease === true)
       const line = new Line2(geo, mat)
       line.computeLineDistances()
       line.renderOrder = 12
@@ -1140,6 +1143,10 @@ export class NetworkLayer {
     }
     if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && h && (h.kind === 'curve' || h.kind === 'grip')) {
       this.edit((x) => toggleCrease(x, h.curve))
+      return true
+    }
+    if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey && h && (h.kind === 'curve' || h.kind === 'grip')) {
+      this.edit((x) => setG2(x, h.curve))
       return true
     }
     return false

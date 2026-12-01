@@ -49,9 +49,11 @@ describe('patch network body', () => {
     expect(report.patches.length).toBe(4)
     expect(report.closed).toBe(false)
     expect(report.worstAngle).toBeLessThan(0.5)
-    // The grid route: the kernel's faces within a few microns of each other
-    // along every shared curve.
-    expect(report.worstGap).toBeLessThan(0.005)
+    // Each patch handed over as its own poles: the two faces either side of
+    // a shared curve have its poles for their side rows, and meet on it to
+    // the kernel's precision — where the grid route they replaced left them
+    // a few microns apart.
+    expect(report.worstGap).toBeLessThan(1e-6)
     for (const p of report.patches) expect(p.rms).toBeLessThan(1.4 * NOISE)
     const body = out.bodies.find((x) => x.id === 1)!
     expect(body.surface).toBe(true)

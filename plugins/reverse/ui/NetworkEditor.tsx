@@ -131,7 +131,8 @@ export function NetworkFields({ d }: { d: NetworkDraftOpen }) {
               whose drag makes the next patch, drag that point. Click a patch to pick it: its spans come up below, and Delete (or Delete patch) takes it
               out with the edges no other patch has. Delete takes the point, corner or edge under the cursor
               out; C makes the edge under it a crease — a fold or a parting line the patches meet at an angle
-              on; the wheel over an edge sets its strip's spans. Click a body's edge to run an edge along it.
+              on; G makes it curvature-continuous (G2), drawn heavier — for a moulded blend into a flat face,
+              not for a true radius, which meets its faces tangent only; the wheel over an edge sets its strip's spans. Click a body's edge to run an edge along it.
             </p>
             <p>
               <b>Fill</b>: click inside a region the edges close to fill it, or on a patch to pick it;

@@ -581,6 +581,31 @@ export class ReKernel {
     })
   }
 
+  /** A face over a B-spline surface given exactly: `poles` row-major and
+   *  flat, `nu` × `nv` of them with u along the rows, of `degree` both
+   *  ways over the distinct knots and their multiplicities. Where a fitted
+   *  surface is a B-spline already — a patch network's patches are — the
+   *  face is that surface, with no grid between: two patches that share
+   *  a curve's poles share its edge exactly, and their curvature across it
+   *  is the fit's, not a re-interpolation's. */
+  surfaceFromPoles(poles: Float64Array, nu: number, nv: number, degree: number, knotsU: { knots: number[]; mults: number[] }, knotsV: { knots: number[]; mults: number[] }): Shape {
+    return run('Making the surface', () => {
+      if (nu <= degree || nv <= degree || poles.length !== nu * nv * 3) throw new KernelError('the surface net is malformed.')
+      const rows: XYZ[][] = []
+      for (let i = 0; i < nu; i++) {
+        const row: XYZ[] = []
+        for (let j = 0; j < nv; j++) {
+          const o = (i * nv + j) * 3
+          row.push(xyz([poles[o], poles[o + 1], poles[o + 2]]))
+        }
+        rows.push(row)
+      }
+      const face = this.occt.nurbsSurface({ degreeU: degree, degreeV: degree, poles: rows, knotsU: knotsU.knots, knotsV: knotsV.knots, multiplicitiesU: knotsU.mults, multiplicitiesV: knotsV.mults })
+      if (this.occt.isNull(face)) throw new KernelError('the surface could not be made from its net.')
+      return face as Shape
+    })
+  }
+
   /** A profile swept along a path of pieces end to end: the outer loop and
    *  each hole swept as wires, the section held square to the path and
    *  turned as little as it can, the holes cut out — as a coil's are. */

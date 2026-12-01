@@ -182,11 +182,14 @@ export function readNetwork(scan: ScanPaths, f: Pick<NetworkFeature, 'nodes' | '
   // curve is; a spoke is not.
   const crease = new Map(f.curves.map((c) => [c.id, c.crease === true]))
   const creaseOf = (id: number) => crease.get(id) ?? (split ? (split.originOf.has(id) ? (crease.get(split.originOf.get(id)!) ?? false) : false) : false)
+  // So is one asked to be G2; a spoke is held tangent.
+  const g2 = new Map(f.curves.map((c) => [c.id, c.continuity === 'G2']))
+  const g2Of = (id: number) => g2.get(id) ?? (split?.originOf.has(id) ? (g2.get(split.originOf.get(id)!) ?? false) : false)
   const fit =
     patches.length > 0
       ? fitNetwork({
           patches,
-          curves: graph.curves.map((c) => ({ ...c, crease: creaseOf(c.id) })),
+          curves: graph.curves.map((c) => ({ ...c, crease: creaseOf(c.id), ...(g2Of(c.id) ? { g2: true } : {}) })),
           nodes: graph.nodes,
           spans: f.spans,
           smoothness: f.fit.smoothness,

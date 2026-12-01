@@ -5,6 +5,43 @@ bar and the imprint is the entry it belongs to; the `.scanruler` projects it
 saves carry the same number as `appVersion`. How a release is cut is in
 `docs/development.md` under "Releases".
 
+## Unreleased
+
+- **A patch network's curve can be held curvature-continuous (G2)**
+  (2026-12-01, Reverse engineer). Tangent alone, the patches either side of a
+  curve meet at the same slope but not the same bend: where a moulded blend
+  rolls out of a flat floor, the blend's patch met the floor with a jump in
+  curvature of about R7, and the floor's patch bent back against it next to
+  the curve — a step a reflection or zebra shows, though the fit sat at the
+  scan's noise. Held G2, the jump across the blend's edges went from 0.26 to
+  0.002 /mm, still tangent within 0.02° and the scan's RMS 4 % up. Over a
+  curve in the network box, **G** holds it G2 (drawn heavier) and lets it go;
+  agents give `continuity: "G2"` on a curve of `reverse.network.create` and
+  `edit`, and `"G1"` lets it go. `reverse.network.read` gives every tangent
+  curve's `jump` in curvature and `jumpShare`, and `g2Held: false` where a
+  patch has too few spans across the curve (three at least) to hold it. It is
+  for a moulding's blend into a flat face, not for a true radius, which meets
+  its faces tangent only: held G2, a corner of R4 to R10 came off the scan
+  at 2.5 times its noise.
+- **A patch network's faces are its patches exactly** (2026-12-01, Reverse
+  engineer). Each patch goes to the kernel as its own B-spline, poles and
+  knots, where it went as a grid of points the kernel made a surface through:
+  the faces either side of a curve now meet on it to the kernel's precision
+  (a gap of 3 × 10⁻¹⁴ mm, where it was 0.0004), and what the fit holds
+  across a curve — tangency, and now curvature — is what the faces and the
+  STEP file have. The grid stays as the fallback for a patch the kernel
+  turns down.
+- **The scan-to-CAD guide sends twisting walls and moulded blends to the
+  surface route** (2026-12-01, Reverse engineer). A ruled loft is straight
+  between its stations: on a synthetic wall bowed 8 mm in plan, its lean going
+  3 → 8° and its corner R4 → R10, five exact stations read RMS 0.31 mm (91 %
+  within ±0.5) and nine 0.09, where a patch network fitted at the scan's
+  noise. And a moulded skin's blends are cells of the network, not fillets on
+  the thickened body: on a synthetic trough three fitted surfaces trimmed to
+  sharp corners stood 2.1 mm off in the blends and would not thicken into the
+  part, where a five-cell network thickened into one valid solid within
+  0.07 % of the true volume.
+
 ## 0.12.1 — 2026-12-01
 
 - **Smart scale: a model printed smaller keeps walls that print**

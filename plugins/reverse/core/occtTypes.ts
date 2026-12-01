@@ -83,6 +83,10 @@ export interface OcctLike {
   circularPattern(shape: number, center: XYZ, axis: XYZ, angle: number, count: number): number
   split(shape: number, tools: number[]): number
   bsplineSurface(controlPoints: XYZ[], rows: number, cols: number): number
+  /** A face over the whole B-spline surface given exactly by its poles and
+   *  knots — `poles[i][j]` the i-th along u — where bsplineSurface
+   *  approximates a grid of points through it. */
+  nurbsSurface(data: { degreeU: number; degreeV: number; poles: XYZ[][]; knotsU: number[]; knotsV: number[]; multiplicitiesU: number[]; multiplicitiesV: number[] }): number
   sew(shapes: number[], tolerance?: number): number
   sewAndSolidify(faces: number[], tolerance?: number): number
   healSolid(shape: number, tolerance?: number): number

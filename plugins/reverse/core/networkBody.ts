@@ -1,25 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A patch network made a body (PN9).
 //
-// The kernel takes no control net: its bsplineSurface is a surface through
-// a grid of points, within a micron of them (kernel.ts surfaceThrough). So
-// each patch is sampled on a grid a few times finer than its net and that
-// grid goes to the kernel, with Fit Surface's retries at denser grids and
-// its check on the area. A shared curve's samples are the curve's own,
-// taken once and handed to both patches either side of it — the same points
-// on both grids — so the two faces' edges lie within the kernel's micron of
-// each other along it, and sew. The faces are sewn without being unified:
-// each patch stays one face, traced back to its cell. A network that closes
-// sews into a solid; an open one into a sheet. The edges left open must be
-// the network's own outer boundary; one that lies along a shared curve is
-// named, with the gap the faces left there.
+// Each patch goes to the kernel as the B-spline it is — its poles and
+// knots exactly (kernel.ts surfaceFromPoles) — so two patches either side
+// of a curve, whose side rows are that curve's poles, meet on the same edge
+// to the kernel's precision, and meet there with the tangent and the
+// curvature the fit gave them: what a G2 curve is held to has to reach the
+// face, and a surface re-interpolated through samples of the patch carried
+// it only as far as the samples did. The grid route that came first — each
+// patch sampled a few times finer than its net and a surface put through
+// the samples (surfaceThrough), a shared curve's samples the same on both
+// grids — stays as the fallback for a patch the kernel refuses as a net, with
+// Fit Surface's retries at denser grids and its check on the area. The
+// faces are sewn without being unified: each patch stays one face, traced
+// back to its cell. A network that closes sews into a solid; an open one
+// into a sheet. The edges left open must be the network's own outer
+// boundary; one that lies along a shared curve is named, with the gap the
+// faces left there.
 
 import type { Vec3 } from '../../../src/core/types'
 import type { Shape, ReKernel } from './kernel'
 import type { KernelMesh } from './kernelTypes'
 import type { CellOutcome, NetworkReading } from './network'
 import type { FittedPatch, NetworkFitResult } from './networkFit'
-import { curvePoint, patchPoint } from './networkSpline'
+import { curvePoint, DEGREE, patchPoint } from './networkSpline'
+import { isTrap } from './kernelOps'
 import { GRID_AREA_SLACK, GRID_RETRIES, gridArea } from './surfaceFit'
 import { meshDeflection, diagonalOf } from './buildTypes'
 
@@ -51,8 +56,10 @@ export interface NetworkReport {
   /** Each shared curve: the gap between the two faces along it (mm, as
    *  the kernel's faces lie — on the ghost, which makes none, as the
    *  patches do), and the largest angle between the patches' normals
-   *  along it (deg). */
-  curves: { curve: number; gap: number; angle: number; crease: boolean }[]
+   *  along it (deg); off a crease, the largest jump in curvature straight
+   *  across it (1/mm, and as a share — networkFit SharedCurve), and
+   *  whether it was held G2 where that was asked. */
+  curves: { curve: number; gap: number; angle: number; crease: boolean; jump?: number; jumpShare?: number; g2?: boolean }[]
   corners: { node: number; at: Vec3; patches: number; angle: number }[]
   strips: { spans: number; auto: boolean; curves: number[] }[]
   /** Curves left out: a node gone, a trace empty. */
@@ -77,7 +84,7 @@ export interface NetworkReport {
 export function emptyReport(reading: NetworkReading): NetworkReport {
   const fit = reading.fit
   if (!fit) return { patches: [], cells: reading.outcomes, unfilled: reading.cells.unfilled, curves: [], corners: [], strips: [], lost: reading.traced.lost, ...splitOf(reading), bodies: [], closed: false, worstAngle: 0, worstGap: 0, ms: { ...reading.ms, faces: 0 } }
-  const curves = fit.shared.map((s) => ({ curve: s.curve, gap: s.gap, angle: s.angle, crease: s.crease }))
+  const curves = fit.shared.map((s) => ({ curve: s.curve, gap: s.gap, angle: s.angle, ...(s.jump !== undefined ? { jump: s.jump, jumpShare: s.jumpShare } : {}), ...(s.g2 !== undefined ? { g2: s.g2 } : {}), crease: s.crease }))
   return {
     patches: fit.patches.map((p) => ({ seed: p.seed, rms: p.rms, max: p.max, misfit: p.misfit, net: { u: p.net.nu, v: p.net.nv }, points: p.points, worst: p.worst, ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides.map((s) => s.edges.map((h) => h.curve)), corners: p.corners, grid: sampled(p) })),
     cells: reading.outcomes,
@@ -176,6 +183,38 @@ function sideSampler(fit: NetworkFitResult): (patch: FittedPatch) => (k: number,
   return sideSamplesOf
 }
 
+/** A clamped uniform cubic's knots over [0, 1] of `spans` spans as the
+ *  kernel takes them: each distinct knot once, with its multiplicity —
+ *  networkSpline's knotsOf, i / spans inside, the ends four times. */
+function distinctKnots(spans: number): { knots: number[]; mults: number[] } {
+  return {
+    knots: Array.from({ length: spans + 1 }, (_, i) => i / spans),
+    mults: Array.from({ length: spans + 1 }, (_, i) => (i === 0 || i === spans ? DEGREE + 1 : 1)),
+  }
+}
+
+/** The patch as a face of its own poles, or null where the kernel refuses
+ *  the net or makes of it a surface with more area than the patch sampled
+ *  on its grid has — something the grid route then makes instead. */
+function exactFace(k: ReKernel, patch: FittedPatch, sideSamples: (k: number, count: number) => Float64Array): Shape | null {
+  const { nu, nv, poles } = patch.net
+  let face: Shape
+  try {
+    face = k.surfaceFromPoles(poles, nu + DEGREE, nv + DEGREE, DEGREE, distinctKnots(nu), distinctKnots(nv))
+  } catch (e) {
+    if (isTrap(e)) throw e
+    return null
+  }
+  // The grid's facets cut every corner, so the surface has a little more
+  // area than they do; far more is a surface that is not the patch.
+  const grid = patchGrid(patch, GRID_PER_SPAN, sideSamples)
+  if (!(k.surfaceArea(face) / gridArea(grid) <= GRID_AREA_SLACK)) {
+    k.release(face)
+    return null
+  }
+  return face
+}
+
 /** The network's faces sewn into a body, and its report — or why not. */
 /** Whether a network closes: every curve round every patch shared by two.
  *  Counted by curve, not by side: a T-junction's side is one side of
@@ -193,9 +232,9 @@ export function networkBody(k: ReKernel, reading: NetworkReading): { shape: Shap
   const faces: Shape[] = []
   try {
     for (const patch of fit.patches) {
-      let made: Shape | null = null
+      let made: Shape | null = exactFace(k, patch, sideSamplesOf(patch))
       let off = 0
-      for (const perSpan of [GRID_PER_SPAN, ...GRID_RETRIES]) {
+      for (const perSpan of made ? [] : [GRID_PER_SPAN, ...GRID_RETRIES]) {
         const grid = patchGrid(patch, perSpan, sideSamplesOf(patch))
         const face = k.surfaceThrough(grid.points, grid.rows, grid.cols)
         off = k.surfaceArea(face) / gridArea(grid)
@@ -218,7 +257,7 @@ export function networkBody(k: ReKernel, reading: NetworkReading): { shape: Shap
         curvePoint(f.poles, f.spans, (i + 0.5) / GAP_SAMPLES, q)
         gap = Math.max(gap, k.distanceToPoint(faces[s.patches[0]], q) + k.distanceToPoint(faces[s.patches[1]], q))
       }
-      return { curve: s.curve, gap: Math.max(gap, s.gap), angle: s.angle, crease: s.crease }
+      return { curve: s.curve, gap: Math.max(gap, s.gap), angle: s.angle, ...(s.jump !== undefined ? { jump: s.jump, jumpShare: s.jumpShare } : {}), ...(s.g2 !== undefined ? { g2: s.g2 } : {}), crease: s.crease }
     })
     const worstGap = shared.reduce((m, s) => Math.max(m, s.gap), 0)
     const closed = networkCloses(fit)
