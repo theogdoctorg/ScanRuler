@@ -17,6 +17,10 @@
 // - trough (F4): two walls leaning 5° outward, each met by the floor
 //   through F1's blend — an open-ended tub section to be fitted, trimmed,
 //   joined and thickened.
+// - cornerBlend (F3): a cube's corner, its three faces x = 0, y = 0 and
+//   z = 0 met by three edge rounds of one radius that run into a ball at
+//   the corner — a vertex blend: a three-sided patch where three blend
+//   strips meet, the corner a moulding's convex corner has.
 //
 // And what the tests read off a model: how the scan lies against a mesh,
 // and how the curvature across a network's shared curve jumps.
@@ -26,7 +30,7 @@ import { NominalSurface, emptyHit } from '../../../src/core/deviation/surface'
 import type { NetworkFeature } from '../core/features'
 import type { NetworkFitResult } from '../core/networkFit'
 import { curveDerivative, curvePoint, type PatchNet, patchPoint } from '../core/networkSpline'
-import { gridScan, network } from './networkMeshes'
+import { gaussian, gridScan, network, random } from './networkMeshes'
 
 /** The scan's noise, σ along the normal, mm — a good structured-light scan
  *  of a moulding. */
@@ -489,5 +493,187 @@ export function curvatureAcross(fit: NetworkFitResult, samples = 24, reference =
       }
     }
     return { curve: s.curve, crease: s.crease, angle: s.angle, jump: worst, relative: worstRel, at, pairs: pair }
+  })
+}
+
+/** F3: a cube's corner rounded — the material x, y, z ≤ 0 within L of the
+ *  corner, its three edges rounded at R and the corner the ball the three
+ *  rounds run into. Every point of it is the box (−∞, −R]³ grown by R; its
+ *  places by name, and the volume of what lies within the box [−L, 0]³ a
+ *  distance d or less inside its skin, exactly. */
+export function cornerBlend(L = 20, R = 3) {
+  /** A point of the sharp corner's faces, carried onto the rounded one. */
+  const onto = (p: Vec3): Vec3 => {
+    const q: Vec3 = [Math.min(p[0], -R), Math.min(p[1], -R), Math.min(p[2], -R)]
+    const d: Vec3 = [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
+    const l = Math.hypot(...d)
+    return [q[0] + (R * d[0]) / l, q[1] + (R * d[1]) / l, q[2] + (R * d[2]) / l]
+  }
+  /** The material's volume within [−L, 0]³ at least `inset` inside the skin:
+   *  the box [−L, −R]³ grown by R − inset — its three faces, three edges
+   *  (quarter cylinders) and corner (an eighth of a ball) on the free side. */
+  const volume = (inset = 0, from = L) => {
+    const a = from - R
+    const r = R - inset
+    return a ** 3 + 3 * a * a * r + (3 * a * Math.PI * r * r) / 4 + (Math.PI * r ** 3) / 6
+  }
+  /** A quarter arc of the round round an edge, from one face's tangent line
+   *  to the other's: centre c, from direction e1 to e2, `n` points between. */
+  const arc = (c: Vec3, e1: Vec3, e2: Vec3, n: number): Vec3[] =>
+    Array.from({ length: n }, (_, k) => {
+      const t = ((k + 1) / (n + 1)) * (Math.PI / 2)
+      return [0, 1, 2].map((i) => c[i] + R * (Math.cos(t) * e1[i] + Math.sin(t) * e2[i])) as Vec3
+    })
+  return { L, R, onto, volume, arc }
+}
+
+/** F3 scanned: the three faces of the sharp corner gridded SPACING apart,
+ *  welded where they meet, carried onto the rounded corner, noise SIGMA
+ *  along its normal; and each vertex's distance from the corner's ball
+ *  centre's axes, for picking the blend zone. */
+export function cornerScan(part = cornerBlend(), seed = 13) {
+  const { L, R, onto } = part
+  const n = Math.round(L / SPACING)
+  const h = L / n
+  const rand = random(seed)
+  const index = new Map<string, number>()
+  const positions: number[] = []
+  const blend: number[] = []
+  const vertex = (p: Vec3) => {
+    const key = p.map((x) => Math.round(x / h)).join(',')
+    const had = index.get(key)
+    if (had !== undefined) return had
+    const q: Vec3 = [Math.min(p[0], -R), Math.min(p[1], -R), Math.min(p[2], -R)]
+    const on = onto(p)
+    const g = gaussian(rand) * SIGMA
+    positions.push(...on.map((x, i) => x + ((on[i] - q[i]) / R) * g))
+    // In the blend: off the flat faces, two or more of its coordinates past −R.
+    blend.push(p.filter((x) => x > -R).length >= 2 ? 1 : 0)
+    index.set(key, positions.length / 3 - 1)
+    return positions.length / 3 - 1
+  }
+  const indices: number[] = []
+  // Each face by its own (i, j), ordered so the triangles face out.
+  const faces: ((a: number, b: number) => Vec3)[] = [(a, b) => [0, a, b], (a, b) => [b, 0, a], (a, b) => [a, b, 0]]
+  for (const face of faces) {
+    const id = (i: number, j: number) => vertex(face(-L + i * h, -L + j * h))
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) indices.push(id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j), id(i + 1, j + 1), id(i, j + 1))
+  }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), blend: Uint8Array.from(blend) }
+}
+
+/** F3's network: a four-sided cell on each face, a strip along each round,
+ *  and the ball where the strips meet — every curve on a tangent line,
+ *  across a round or on the ball, all held tangent. `split`: the ball one
+ *  three-sided cell, split from its centre by the network, whose spokes end
+ *  on the strips' sides as T-nodes. `quads`: the ball drawn as three
+ *  four-sided cells — its centre, a spoke to the middle of each of its
+ *  sides — and each strip halved along its round by a curve that carries
+ *  the spoke on to the strip's far end, so every node is a full one and
+ *  every cell four-sided. */
+export function cornerNetwork(id: number, part = cornerBlend(), layout: 'split' | 'quads' = 'split'): NetworkFeature {
+  const { L, R, arc } = part
+  const A = [[0, -L, -L], [0, -R, -L], [0, -R, -R], [0, -L, -R]] as Vec3[]
+  const B = [[-L, 0, -L], [-L, 0, -R], [-R, 0, -R], [-R, 0, -L]] as Vec3[]
+  const C = [[-L, -L, 0], [-R, -L, 0], [-R, -R, 0], [-L, -R, 0]] as Vec3[]
+  const nodes: Record<number, Vec3> = {}
+  ;[...A, ...B, ...C].forEach((p, k) => (nodes[k + 1] = p))
+  const a = (k: number) => k + 1
+  const b = (k: number) => k + 5
+  const c = (k: number) => k + 9
+  const line = (p: Vec3, q: Vec3, n = 3): Vec3[] => Array.from({ length: n }, (_, k) => p.map((x, i) => x + ((q[i] - x) * (k + 1)) / (n + 1)) as Vec3)
+  const side = (i: number, j: number) => ({ from: i, to: j, via: line(nodes[i], nodes[j]) })
+  const X: Vec3 = [1, 0, 0]
+  const Y: Vec3 = [0, 1, 0]
+  const Z: Vec3 = [0, 0, 1]
+  const curves = [
+    ...[0, 1, 2, 3].map((k) => side(a(k), a((k + 1) % 4))),
+    ...[0, 1, 2, 3].map((k) => side(b(k), b((k + 1) % 4))),
+    ...[0, 1, 2, 3].map((k) => side(c(k), c((k + 1) % 4))),
+    // Across the round along z (faces x and y), at its far end and at the ball.
+    { from: a(1), to: b(3), via: arc([-R, -R, -L], X, Y, 5) },
+    { from: a(2), to: b(2), via: arc([-R, -R, -R], X, Y, 5) },
+    // Along x (faces y and z).
+    { from: b(1), to: c(3), via: arc([-L, -R, -R], Y, Z, 5) },
+    { from: b(2), to: c(2), via: arc([-R, -R, -R], Y, Z, 5) },
+    // Along y (faces x and z).
+    { from: a(3), to: c(1), via: arc([-R, -L, -R], X, Z, 5) },
+    { from: a(2), to: c(2), via: arc([-R, -R, -R], X, Z, 5) },
+  ]
+  const m = -(L + R) / 2
+  const k = R / Math.SQRT2
+  const s = R / Math.sqrt(3)
+  const faces: Vec3[] = [[0, m, m], [m, 0, m], [m, m, 0]]
+  if (layout === 'split') {
+    const seeds: Vec3[] = [...faces, [-R + k, -R + k, m], [m, -R + k, -R + k], [-R + k, m, -R + k], [-R + s, -R + s, -R + s]]
+    return network(id, nodes, curves, seeds)
+  }
+  // The strips' arcs halved: a node in the middle of each, at the ball and
+  // at the far end, joined along the round; the ball's centre, and a spoke
+  // to each of its sides' middles along a great circle.
+  const ball: Vec3 = [-R, -R, -R]
+  /** The point of the ball in a direction from its centre. */
+  const onBall = (d: Vec3): Vec3 => {
+    const l = Math.hypot(...d)
+    return [ball[0] + (R * d[0]) / l, ball[1] + (R * d[1]) / l, ball[2] + (R * d[2]) / l]
+  }
+  const rounds = [
+    { ends: [a(1), b(3)], near: [a(2), b(2)], mid: (t: number): Vec3 => [-R + k, -R + k, t], far: -L },
+    { ends: [b(1), c(3)], near: [b(2), c(2)], mid: (t: number): Vec3 => [t, -R + k, -R + k], far: -L },
+    { ends: [a(3), c(1)], near: [a(2), c(2)], mid: (t: number): Vec3 => [-R + k, t, -R + k], far: -L },
+  ]
+  const kept = curves.slice(0, 12)
+  const centre = 13
+  nodes[centre] = onBall([1, 1, 1])
+  const quadCurves = [...kept]
+  const seeds: Vec3[] = [...faces]
+  rounds.forEach((rd, i) => {
+    const farMid = 14 + 2 * i
+    const nearMid = 15 + 2 * i
+    nodes[farMid] = rd.mid(rd.far)
+    nodes[nearMid] = rd.mid(-R)
+    // The arc at the far end and the one at the ball, each in two halves.
+    for (const [ends, mid] of [[rd.ends, farMid], [rd.near, nearMid]] as const) {
+      const p = nodes[ends[0]]
+      const q = nodes[ends[1]]
+      quadCurves.push({ from: ends[0], to: mid, via: arcHalf(p, nodes[mid], R) })
+      quadCurves.push({ from: mid, to: ends[1], via: arcHalf(nodes[mid], q, R) })
+    }
+    // Along the round, the strip's middle.
+    quadCurves.push({ from: nearMid, to: farMid, via: [0.25, 0.5, 0.75].map((t) => rd.mid(-R + (rd.far + R) * t)) })
+    // The spoke on the ball: its two ends alone — grips on it traced a
+    // path that crossed the round's arc short of its node, and the cell
+    // beside it was refused.
+    quadCurves.push({ from: centre, to: nearMid, via: [] })
+    // Seeds: the strip's two halves, and the ball's cell between this spoke
+    // and the next.
+    const along = (-R + rd.far) / 2
+    const centreLine = rd.mid(along)
+    const pa = nodes[rd.ends[0]]
+    const pb = nodes[rd.ends[1]]
+    seeds.push(centreLine.map((x, j) => x + (pa[j] - x) * 0.3) as Vec3, centreLine.map((x, j) => x + (pb[j] - x) * 0.3) as Vec3)
+  })
+  // The ball's three cells, each round a corner node of the strips.
+  for (const corner of [a(2), b(2), c(2)]) seeds.push(onBall(nodes[corner].map((x, j) => x - ball[j] + (nodes[centre][j] - ball[j] - (x - ball[j])) * 0.35) as Vec3))
+  return network(id, nodes, quadCurves, seeds)
+}
+
+/** Three points on a round between two points of it at one station, even
+ *  in angle about the round's axis. */
+function arcHalf(p: Vec3, q: Vec3, R: number): Vec3[] {
+  // Both lie on a circle of radius R about (−R, −R) in the two coordinates
+  // other than the axis's: the axis is the one they share, at or below −R.
+  const ax = [0, 1, 2].find((j) => Math.abs(p[j] - q[j]) < 1e-9 && p[j] < -R + 1e-9)!
+  const [u, v] = [0, 1, 2].filter((j) => j !== ax)
+  const ang = (x: Vec3) => Math.atan2(x[v] + R, x[u] + R)
+  const a0 = ang(p)
+  const a1 = ang(q)
+  return [0.25, 0.5, 0.75].map((t) => {
+    const g = a0 + (a1 - a0) * t
+    const out: Vec3 = [0, 0, 0]
+    out[ax] = p[ax]
+    out[u] = -R + R * Math.cos(g)
+    out[v] = -R + R * Math.sin(g)
+    return out
   })
 }

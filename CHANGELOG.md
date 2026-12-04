@@ -41,6 +41,20 @@ saves carry the same number as `appVersion`. How a release is cut is in
   sharp corners stood 2.1 mm off in the blends and would not thicken into the
   part, where a five-cell network thickened into one valid solid within
   0.07 % of the true volume.
+- **The guides say where a network skin stops working** (2026-12-04, Reverse
+  engineer).
+  - Cells split from their centre leave T-nodes off tangent (7–30° on a
+    synthetic R3 corner) and will not thicken, so a skin that is to be
+    thickened is drawn all four-sided.
+  - A blend goes in the skin only where its radius is larger than the wall.
+  - A corner where three blends meet is an oversize block split by the
+    sheet: exact volume and a clean STEP, where thickening the sheet folded
+    at R0.2–0.4 beside its nodes.
+  - `split` carries a Fit Surface sheet on past its edge but not a network's.
+  - A network's `side` `contact` only reports, and `tangent` against a face
+    off the scan folds the patch.
+  - The model guide adds "exact or apart, never near" for faces two features
+    share.
 
 ## 0.12.1 — 2026-12-01
 
