@@ -57,6 +57,31 @@ describe('patch network cells', () => {
     if (reading.status === 'refused') expect(reading.message).toMatch(/^not closed — open at \(/)
   })
 
+  it('reads a cell from a seed beside one of its sides, and names one too narrow to read', () => {
+    // On a scan of 0.83 mm spacing. A seed in a triangle a side cuts near
+    // its uncut edge: the flood took that triangle with the far side, and
+    // read a 10 mm cell "not closed" from a seed 0.1 mm inside its top.
+    const scan = scanOf(gridScan(120, 96, sheet, { noise: 0.01 }))
+    const P = (x: number, y: number): Vec3 => sheet(x / 100, y / 80)
+    const strip = (x0: number, y0: number, w: number, seed: Vec3) => {
+      const nodes = [P(x0, y0), P(x0 + 30, y0), P(x0 + 30, y0 + w), P(x0, y0 + w)].map((at, i) => ({ id: i + 1, at }))
+      const curves = [[1, 2], [2, 3], [3, 4], [4, 1]].map(([from, to], i) => ({ id: 10 + i, from, to, via: [] as Vec3[] }))
+      const t = traceNetwork(scan, nodes, curves)
+      return readCells(scan, t.nodes, t.curves, [seed], [new Set([1, 2, 3, 4])]).cells[0]
+    }
+    const middle = strip(20, 20.6, 10, P(35, 25.6))
+    expect(middle.status).toBe('ok')
+    for (const inset of [0.05, 0.1, 0.4]) {
+      const beside = strip(20, 20.6, 10, P(35.1, 30.6 - inset))
+      expect(beside.status, 'message' in beside ? beside.message : '').toBe('ok')
+      if (beside.status === 'ok' && middle.status === 'ok') expect(beside.triangles.length).toBe(middle.triangles.length)
+    }
+    // Both long sides in one row of the scan's triangles: none lies inside.
+    const narrow = strip(20, 20, 0.8, P(35, 20.4))
+    expect(narrow.status).toBe('refused')
+    if (narrow.status === 'refused') expect(narrow.message).toMatch(/^too narrow for the scan here — curves 10 and 12, two of its sides, both cross/)
+  })
+
   it('maps a strip round 270° of a cylinder one-to-one', () => {
     const r = 20
     // The scan: the whole cylinder, 40 mm tall; the cell: 270° of it,

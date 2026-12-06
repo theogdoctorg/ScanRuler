@@ -41,6 +41,19 @@ saves carry the same number as `appVersion`. How a release is cut is in
   one row of the scan's triangles, a cell narrower than about 1.5 × the
   scan's spacing — the refusal now says so and by how far, instead of "a
   side doubles back".
+- **A network cell is read from a seed beside its side, and a patch fitted
+  to nothing says so** (2026-12-05, Reverse engineer). A cell's region is
+  flooded over whole scan triangles, and a triangle a curve cuts goes with
+  the side its uncut edge faces: a seed in one, on the other side — a point
+  given 0.05–0.4 mm inside a 10 mm cell's side, on a scan of 0.83 mm
+  spacing — read the region beyond the curve, "not closed — open at" a
+  place far off. The seed now reads the region of the side it lies on. A
+  cell whose two sides cross the same triangles is refused as too narrow
+  for the scan, naming them. A cell under about 2.5 × the scan's spacing
+  wide holds no scan point, and its patch — the blend of its sides — read
+  rms 0 as if a perfect fit: `reverse.network.create`, `edit` and `read`
+  now answer `fewPoints` for patches fitted to under 16 of the scan's
+  points.
 - **A patch network's curve can be held curvature-continuous (G2)**
   (2026-12-01, Reverse engineer). Tangent alone, the patches either side of a
   curve meet at the same slope but not the same bend: where a moulded blend

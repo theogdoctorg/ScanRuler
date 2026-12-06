@@ -43,6 +43,10 @@ const OFF_SCAN_MM = 1
 const WORST_SHOWN = 3
 /** How many open ends an answer lists. */
 const OPEN_SHOWN = 12
+/** A patch fitted to fewer of the scan's points than this is said back:
+ *  a cell narrower than the scan's spacing holds few or none, and its
+ *  patch is then the blend of its sides, its rms of nothing. */
+const FEW_POINTS = 16
 
 // ---- the input --------------------------------------------------------------------
 
@@ -792,6 +796,12 @@ const patchRow = (p: NetworkReport['patches'][number], i: number, full: boolean)
   ...(full ? { seed: at4(p.seed), points: p.points, worst: p.worst.slice(0, WORST_SHOWN).map((w) => ({ at: at4(w.at), off: r4(w.off) })), ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides, corners: p.corners } : {}),
 })
 
+/** The patches fitted to few of the scan's points, and what that means. */
+const fewOut = (report: NetworkReport): Json => {
+  const few = report.patches.flatMap((p, i) => (p.points < FEW_POINTS ? [{ patch: i, points: p.points }] : []))
+  return few.length > 0 ? { fewPoints: few, fewNote: `fitted to under ${FEW_POINTS} of the scan's points: the cell is narrower than the scan's spacing allows, the patch the blend of its sides and its rms of nothing — widen the cell to read the scan` } : {}
+}
+
 const refusedOut = (report: NetworkReport) =>
   report.cells.flatMap((c, i) => ('refused' in c ? [{ cell: i, seed: at4(c.seed), refused: c.refused, ...(c.at ? { at: at4(c.at) } : {}) }] : []))
 
@@ -813,6 +823,7 @@ function changedAnswer(s: ReverseSession, id: number, kept: Json, detail: 'none'
     ...(report
       ? {
           patches: report.patches.map((p, i) => patchRow(p, i, false)),
+          ...fewOut(report),
           ...(refusedOut(report).length > 0 ? { refused: refusedOut(report) } : {}),
           ...(report.unfilled.length > 0 ? { unfilled: report.unfilled.map((u) => ({ seed: at4(u.seed), sides: u.sides })) } : {}),
         }
@@ -877,7 +888,7 @@ export const networkCreate: Command<CreateIn> = {
   name: 'create',
   title: 'Make a patch network',
   description:
-    `Make a Patch network as the panel’s box makes one: curves drawn on the scan, the regions they close filled with B-spline patches fitted to the scan together — neighbours share the curve between them exactly and meet tangent across it, unless it is a crease. One body: a sheet, or a solid where the network closes — a fitted surface model, not a parametric one, for fold-back, several patches meeting tangent, and creases. Each curve is its points in order (first end, grips, last end), each taken onto the scan (offScan for one more than ${OFF_SCAN_MM} mm off it), the curve following the scan between them; curves meet only at their points — a point within snap of a node, a grip or the run of a curve given before is a node of both (joined); then an end still open within snap of any node or curve, given before or after, joins it, and with close two open ends that near meet at their middle (closed). A region closes with three to six sides, its corners where the boundary turns over 30°; fill: "all" fills every closed region, or give a point inside each. Surer: nodes names points (names: their ids) — a name in a curve's points or a patch's corners is that node exactly — and patches places each patch by its corners, its sides the curves joining them or new ones along the scan, its corners those given (placed, or notPlaced and why); fill is "all" by default only without patches. Placed in order: nodes, curves, patches, fill. check: true answers what would be made and changes nothing — do it first when unsure. One undo step. Returns the feature’s row and result, line (the box’s status line), curves (the ids each curve given became), joined, offScan, openEnds, patches (rms, max, net), the cells refused and why, unfilled and the bodies changed; reverse.network.read reads it whole, reverse.network.edit changes it.`,
+    `Make a Patch network as the panel’s box makes one: curves drawn on the scan, the regions they close filled with B-spline patches fitted to the scan together — neighbours share the curve between them exactly and meet tangent across it, unless it is a crease. One body: a sheet, or a solid where the network closes — a fitted surface model, not a parametric one, for fold-back, several patches meeting tangent, and creases. Each curve is its points in order (first end, grips, last end), each taken onto the scan (offScan for one more than ${OFF_SCAN_MM} mm off it), the curve following the scan between them; curves meet only at their points — a point within snap of a node, a grip or the run of a curve given before is a node of both (joined); then an end still open within snap of any node or curve, given before or after, joins it, and with close two open ends that near meet at their middle (closed). A region closes with three to six sides, its corners where the boundary turns over 30°; fill: "all" fills every closed region, or give a point inside each. Surer: nodes names points (names: their ids) — a name in a curve's points or a patch's corners is that node exactly — and patches places each patch by its corners, its sides the curves joining them or new ones along the scan, its corners those given (placed, or notPlaced and why); fill is "all" by default only without patches. Placed in order: nodes, curves, patches, fill. check: true answers what would be made and changes nothing — do it first when unsure. One undo step. Returns the feature’s row and result, line (the box’s status line), curves (the ids each curve given became), joined, offScan, openEnds, patches (rms, max, net), fewPoints (patches fitted to under 16 of the scan's points: a cell narrower than the scan's spacing, the patch only the blend of its sides), the cells refused and why, unfilled and the bodies changed; reverse.network.read reads it whole, reverse.network.edit changes it.`,
   input: createIn(false),
   label: ({ name }) => `add patch network${typeof name === 'string' ? ` “${name}”` : ''}`,
   run: async (input) => {
@@ -1143,7 +1154,7 @@ export const networkRead: Command<{ feature: Ref; detail?: 'brief' | 'full' }> =
       ...(r?.note ? { note: r.note } : {}),
       line: lineOf(f, report),
       counts: { nodes: f.nodes.length, curves: f.curves.length, cells: f.cells.length, patches: report?.patches.length ?? 0, unfilled: report?.unfilled.length ?? 0, refused: report ? refusedOut(report).length : 0 },
-      ...(report ? { closed: report.closed, worstAngle: r4(report.worstAngle), worstGap: sig3(report.worstGap) } : {}),
+      ...(report ? { closed: report.closed, worstAngle: r4(report.worstAngle), worstGap: sig3(report.worstGap), ...fewOut(report) } : {}),
     }
     // The network's own nodes, curves and cells always; what the build
     // read of them — patches, gaps, angles, strips — where it read them.

@@ -538,8 +538,42 @@ export function readCells(scan: ScanPaths, nodes: readonly GraphNode[], curves: 
     }
     return null
   }
-  const read = (piece: Piece, seed: Vec3, corners?: ReadonlySet<number>): CellReading => {
+  // The nodes each curve ends at, to tell two sides of a cell that meet
+  // at no corner.
+  const endsOf = new Map(curves.map((c) => [c.id, [c.from, c.to]]))
+  /** Two curves that share no node both crossing the triangle at a seed or
+   *  one beside it: a cell narrower there than the scan's triangles. The
+   *  flood reads whole triangles, and one cut by both of a cell's sides
+   *  joins the side its uncut edge faces — none lies inside the cell, so
+   *  the seed's region is the outside. */
+  const tooNarrow = (t: number): [number, number] | null => {
+    const near = [t]
+    for (let e = 0; e < 3; e++) {
+      across(scan, inc, t, idx[t * 3 + e], idx[t * 3 + ((e + 1) % 3)], nb)
+      near.push(...nb)
+    }
+    const crossing = new Set<number>()
+    for (const u of near) {
+      for (let e = 0; e < 3; e++) {
+        for (const m of marks.byEdge.get(edgeKey(idx[u * 3 + e], idx[u * 3 + ((e + 1) % 3)])) ?? []) crossing.add(marks.curve[m])
+      }
+    }
+    const ids = [...crossing]
+    for (let i = 0; i < ids.length; i++) {
+      for (let k = i + 1; k < ids.length; k++) {
+        const a = endsOf.get(ids[i])
+        const b = endsOf.get(ids[k])
+        if (a && b && !a.some((n) => b.includes(n))) return [ids[i], ids[k]]
+      }
+    }
+    return null
+  }
+  const read = (piece: Piece, seed: Vec3, corners?: ReadonlySet<number>, seedTriangle?: number): CellReading => {
     if (piece.leaked) {
+      const pair = seedTriangle !== undefined && !gapIn(piece) ? tooNarrow(seedTriangle) : null
+      if (pair)
+        // units-ok: a cell's refusal from the build, in the build's millimetres, as the network's other refusals
+        return { status: 'refused', seed, message: `too narrow for the scan here — curves ${pair[0]} and ${pair[1]}, two of its sides, both cross the scan's triangle at ${where(seed)}, the scan's edge ${scan.edge.toFixed(2)} mm: no triangle lies inside it to read; widen it to two edges or more`, at: seed }
       const at = gapIn(piece) ?? openAt(seed, piece.leaked)
       return { status: 'refused', seed, message: `not closed — open at ${where(at)}`, at }
     }
@@ -549,16 +583,7 @@ export function readCells(scan: ScanPaths, nodes: readonly GraphNode[], curves: 
       if (gap) return { status: 'refused', seed, message: `not closed — open at ${where(gap)}`, at: gap }
       return { status: 'refused', seed, message: 'the scan’s rim runs through it', at: [pos[piece.rim[0][0] * 3], pos[piece.rim[0][0] * 3 + 1], pos[piece.rim[0][0] * 3 + 2]] }
     }
-    let total = 0
-    const byFace = new Map<number, number>()
-    for (const [k, v] of piece.votes) {
-      total += v
-      const f = faceOf.get(k)
-      if (f !== undefined) byFace.set(f, (byFace.get(f) ?? 0) + v)
-    }
-    let face = -1
-    let best = 0
-    for (const [f, v] of byFace) if (v > best) [best, face] = [v, f]
+    const { face, best, total } = votedFace(piece)
     if (face < 0 || best < FACE_AGREEMENT * total) {
       // The votes split between faces: two curves cross with no node.
       return { status: 'refused', seed, message: 'two curves cross where no node joins them — snap one to the other' }
@@ -571,6 +596,63 @@ export function readCells(scan: ScanPaths, nodes: readonly GraphNode[], curves: 
     return { status: 'ok', seed, face, corners: sides.corners, sides: sides.sides, triangles: Uint32Array.from(piece.triangles), holes }
   }
 
+  /** Which face of the graph a piece's boundary votes for, and by how much. */
+  function votedFace(piece: Piece): { face: number; best: number; total: number } {
+    let total = 0
+    const byFace = new Map<number, number>()
+    for (const [k, v] of piece.votes) {
+      total += v
+      const f = faceOf.get(k)
+      if (f !== undefined) byFace.set(f, (byFace.get(f) ?? 0) + v)
+    }
+    let face = -1
+    let best = 0
+    for (const [f, v] of byFace) if (v > best) [best, face] = [v, f]
+    return { face, best, total }
+  }
+  /** The face a seed lies in, by the side of the curve nearest it that
+   *  crosses its triangle — or undefined, its triangle crossed by none. */
+  const faceAtSeed = (seed: Vec3, t: number): number | undefined => {
+    let best: { d: number; key: string } | null = null
+    const n = scan.triangleNormal(t)
+    for (let e = 0; e < 3; e++) {
+      for (const m of marks.byEdge.get(edgeKey(idx[t * 3 + e], idx[t * 3 + ((e + 1) % 3)])) ?? []) {
+        const d: Vec3 = [marks.dir[m * 3], marks.dir[m * 3 + 1], marks.dir[m * 3 + 2]]
+        if (Number.isNaN(d[0])) continue
+        const at: Vec3 = [marks.at[m * 3], marks.at[m * 3 + 1], marks.at[m * 3 + 2]]
+        const far = Math.hypot(seed[0] - at[0], seed[1] - at[1], seed[2] - at[2])
+        if (best && far >= best.d) continue
+        const left: Vec3 = [n[1] * d[2] - n[2] * d[1], n[2] * d[0] - n[0] * d[2], n[0] * d[1] - n[1] * d[0]]
+        const side = (seed[0] - at[0]) * left[0] + (seed[1] - at[1]) * left[1] + (seed[2] - at[2]) * left[2]
+        best = { d: far, key: keyOf({ curve: marks.curve[m], forward: side > 0 }) }
+      }
+    }
+    return best ? faceOf.get(best.key) : undefined
+  }
+  /** The piece a seed fills. The flood reads whole triangles, and one a
+   *  curve cuts goes with the side its uncut edge faces — a seed in it, on
+   *  the other side, would read the region beyond the curve: open, or the
+   *  next cell. Then the piece of a triangle about it that is closed, more
+   *  than a crumb and of the face the seed lies in, where one is; a seed
+   *  whose own piece is of its face reads it as before. */
+  const pieceOfSeed = (seed: Vec3, t: number): number => {
+    const id = label[t] >= 0 ? label[t] : flood(t)
+    const want = faceAtSeed(seed, t)
+    if (want === undefined) return id
+    if (!pieces[id].leaked && votedFace(pieces[id]).face === want) return id
+    for (let e = 0; e < 3; e++) {
+      const v = idx[t * 3 + e]
+      for (let i = inc.offsets[v]; i < inc.offsets[v + 1]; i++) {
+        const u = inc.list[i]
+        if (u === t) continue
+        const pid = label[u] >= 0 ? label[u] : flood(u)
+        // Not a crumb between two curves: a cell's region.
+        if (!pieces[pid].leaked && pieces[pid].triangles.length >= CRUMB_TRIANGLES && votedFace(pieces[pid]).face === want) return pid
+      }
+    }
+    return id
+  }
+
   // Each seed's region.
   const cells: CellReading[] = []
   const seeded = new Set<number>()
@@ -580,9 +662,9 @@ export function readCells(scan: ScanPaths, nodes: readonly GraphNode[], curves: 
       cells.push({ status: 'refused', seed, message: 'not on the scan' })
       continue
     }
-    const id = label[c.triangle] >= 0 ? label[c.triangle] : flood(c.triangle)
+    const id = pieceOfSeed(seed, c.triangle)
     const piece = pieces[id]
-    const reading = read(piece, seed, cornersOf[k])
+    const reading = read(piece, seed, cornersOf[k], c.triangle)
     // A second seed in a region filled already fills nothing more.
     if (seeded.has(id) && reading.status === 'ok') {
       cells.push({ status: 'refused', seed, message: 'filled already by another seed' })

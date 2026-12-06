@@ -221,6 +221,20 @@ describe('patch networks by named corners and patches', () => {
     expect(now.openEnds).toBeUndefined()
   })
 
+  it('says a patch fitted to few of the scan’s points is the blend of its sides', async () => {
+    // 1.5 mm wide on a scan of 0.83 mm spacing: no scan point inside it.
+    const made = await run<Made & { fewPoints?: { patch: number; points: number }[]; fewNote?: string }>('reverse.network.create', { name: 'Thin', patches: [{ corners: [P(20, 20.3), P(50, 20.3), P(50, 21.8), P(20, 21.8)] }] })
+    expect(made.result?.status, made.result?.message).toBe('ok')
+    expect(made.fewPoints?.[0].patch).toBe(0)
+    expect(made.fewPoints![0].points).toBeLessThan(16)
+    expect(made.fewNote).toMatch(/blend of its sides/)
+    const read = await run<{ fewPoints?: unknown[] }>('reverse.network.read', { feature: 'Thin', detail: 'brief' })
+    expect(read.fewPoints?.length).toBe(1)
+    // A cell of ordinary size says nothing of it.
+    const wide = await run<Made & { fewPoints?: unknown[] }>('reverse.network.create', { name: 'Wide', patches: [{ corners: [A, B, C, D] }] })
+    expect(wide.fewPoints).toBeUndefined()
+  })
+
   it('says why a patch is not placed, and refuses names it was not given', async () => {
     // Two corners within snap of each other land on one node.
     const twice = await refused('reverse.network.create', { patches: [{ corners: [A, off(A, 0.2, 0.1), C, D] }] })
