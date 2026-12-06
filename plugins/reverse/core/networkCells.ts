@@ -271,7 +271,6 @@ function perpendicular(n: Vec3): Vec3 {
  *  are the nodes where it turns more than CORNER_DEG, or as a node says —
  *  or, given, exactly the nodes of `corners` (a quad of a split cell). */
 export function faceSides(face: GraphFace, nodes: readonly GraphNode[], curves: readonly GraphCurve[], cornersGiven?: ReadonlySet<number>): { corners: number[]; sides: CellSide[] } | { message: string; at?: Vec3 } {
-  const curveOf = new Map(curves.map((c) => [c.id, c]))
   const nodeOf = new Map(nodes.map((n) => [n.id, n]))
   const m = face.edges.length
   // A curve run both ways round one face ends inside it, at a node only
@@ -285,23 +284,12 @@ export function faceSides(face: GraphFace, nodes: readonly GraphNode[], curves: 
     const dangling = face.nodes.map((id) => nodeOf.get(id)).find((n) => n && valence.get(n.id) === 1)
     return { message: `a curve ends inside it${dangling ? ` at ${where(dangling.at)}` : ''} — take it on to another curve, or delete it`, ...(dangling ? { at: dangling.at } : {}) }
   }
-  const leave = (h: HalfEdge): Vec3 => {
-    const c = curveOf.get(h.curve)!
-    if (h.forward) return endTangent(c.fit, 0)
-    const t = endTangent(c.fit, 1)
-    return [-t[0], -t[1], -t[2]]
-  }
+  const turns = faceTurns(face, curves)
   const corners: number[] = []
   const cornerAfter: number[] = []
   for (let i = 0; i < m; i++) {
-    const h = face.edges[i]
-    const g = face.edges[(i + 1) % m]
     const node = face.nodes[i]
-    // Arriving along h is leaving by its reverse, backwards.
-    const back = leave({ curve: h.curve, forward: !h.forward })
-    const out = leave(g)
-    const cos = -(back[0] * out[0] + back[1] * out[1] + back[2] * out[2])
-    const turn = (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI
+    const turn = turns[i]
     const given = cornersGiven ? cornersGiven.has(node) : nodeOf.get(node)?.corner
     if (given ?? turn > CORNER_DEG) {
       corners.push(node)
@@ -324,6 +312,32 @@ export function faceSides(face: GraphFace, nodes: readonly GraphNode[], curves: 
   // The first corner is the node the last side arrives at.
   const ordered = cornerAfter.map((i) => face.nodes[i])
   return { corners: ordered, sides }
+}
+
+/** How far a face's boundary turns at each node it arrives at, degrees, in
+ *  the order of `face.nodes`: from the way it arrives along one curve to
+ *  the way it leaves along the next. Over CORNER_DEG, the node is a corner
+ *  unless the node or the cell says otherwise. */
+export function faceTurns(face: GraphFace, curves: readonly GraphCurve[]): number[] {
+  const curveOf = new Map(curves.map((c) => [c.id, c]))
+  const leave = (h: HalfEdge): Vec3 => {
+    const c = curveOf.get(h.curve)!
+    if (h.forward) return endTangent(c.fit, 0)
+    const t = endTangent(c.fit, 1)
+    return [-t[0], -t[1], -t[2]]
+  }
+  const m = face.edges.length
+  const turns: number[] = []
+  for (let i = 0; i < m; i++) {
+    const h = face.edges[i]
+    const g = face.edges[(i + 1) % m]
+    // Arriving along h is leaving by its reverse, backwards.
+    const back = leave({ curve: h.curve, forward: !h.forward })
+    const out = leave(g)
+    const cos = -(back[0] * out[0] + back[1] * out[1] + back[2] * out[2])
+    turns.push((Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI)
+  }
+  return turns
 }
 
 /** A point as a refusal names it. */

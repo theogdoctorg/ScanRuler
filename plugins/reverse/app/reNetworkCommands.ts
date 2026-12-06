@@ -21,10 +21,10 @@ import { useStore } from '../../../src/state/store'
 import type { NetworkCurve, NetworkFeature } from '../core/features'
 import { traceNetwork } from '../core/network'
 import type { NetworkReport } from '../core/networkBody'
-import { readCells } from '../core/networkCells'
+import { CORNER_DEG, faceTurns, readCells } from '../core/networkCells'
 import { suggestCreases } from '../core/networkCreases'
 import { type CurveTrace, SPANS_MAX, SPANS_MIN, traceCurve } from '../core/networkCurve'
-import { addCurve, addSeeds, cloneData, emptyNetworkDraft, insertGrip, moveGrip, moveNode, networkDraftOf, networkReady, removeCurve, removeGrip, removeNode, removeSeed, setNetworkFit, setStripSpans, splitCurve, setG2, toggleCrease } from '../state/reNetworkDraft'
+import { addCurve, addPatch, addSeeds, cloneData, emptyNetworkDraft, insertGrip, moveGrip, moveNode, networkDraftOf, networkReady, removeCurve, removeGrip, removeNode, removeSeed, setNetworkFit, setStripSpans, splitCurve, setG2, toggleCrease } from '../state/reNetworkDraft'
 import type { NetworkDraft } from '../state/reTypes'
 import { networkStatus } from '../ui/NetworkEditor'
 import { barOut, bodiesChanged, bodyRows, failures } from './reCommandAnswers'
@@ -46,9 +46,26 @@ const OPEN_SHOWN = 12
 
 // ---- the input --------------------------------------------------------------------
 
+/** A place a curve's point or a patch's corner is given by: a point, taken
+ *  onto the scan; a name given in `nodes`; or a node of the network. */
+type PlaceIn = Vec3 | string | { node: number }
+
+/** A point named, for curves and patches to name in its place. */
+interface NodeIn {
+  name: string
+  at: Vec3
+}
+
+/** A patch given by its corners, in order round it. */
+interface PatchIn {
+  corners: PlaceIn[]
+  sides?: Vec3[][]
+  at?: Vec3
+}
+
 /** A curve as the commands take it. */
 interface CurveIn {
-  points: Vec3[]
+  points: PlaceIn[]
   crease?: boolean
   continuity?: 'G1' | 'G2'
   spans?: number
@@ -59,6 +76,31 @@ interface CurveIn {
 type FillIn = 'all' | Vec3[]
 
 const pointIn = vec3('mm, taken to the nearest point of the scan.')
+
+/** A point, a name from `nodes`, or a node by id: the last two are that
+ *  node exactly, wherever the coordinates would land. */
+const placeIn = oneOf([pointIn, str('A name given in nodes.', { minLength: 1 }), obj({ node: int('A node’s id (reverse.network.read).') }, ['node'])], 'A point, a name from nodes, or { node }.')
+
+const nodesIn = arr(
+  obj({ name: str('Its name, for points and corners to give in its place.', { minLength: 1 }), at: pointIn }, ['name', 'at']),
+  'Points named, placed first — on the network within snap, else a new node: a name given as a point or corner is that node exactly, so curves and patches naming it meet there.',
+  { minItems: 1 },
+)
+
+const patchWhole = obj(
+  {
+    corners: arr(placeIn, 'Its corners in order round it, 3 to 6.', { minItems: 3, maxItems: 6 }),
+    sides: arr(arr(pointIn, 'Points the side passes through.'), 'Per side, from corner i to i + 1: points it passes through, where no curve joins those corners yet.'),
+    at: pointIn,
+  },
+  ['corners'],
+)
+const patchesWhole = arr(patchWhole, '', { minItems: 1 })
+const PATCHES_SAID =
+  'Patches by their corners: [{ corners: [point | name | { node }, …] (3–6, in order round it), sides?: [[points], …] (per side, from corner i), at?: a point inside }]. Each side is the curve already joining its corners, or one drawn along the scan; the cell’s corners are those given, not the 30° rule.'
+const patchesListed: JsonSchema = { type: 'array', description: PATCHES_SAID }
+
+const checkIn = bool('true: change nothing — answer what the network would be: cells (sides, corners or why refused), unfilled, openEnds each with its nearest node and curve, faces with the turn at each node, near30 (corners turning 20–40°, which noise can flip).')
 
 const continuityIn = enumOf(['G1', 'G2'], 'G2: the patches either side meet curvature-continuous as well as tangent — a moulded blend into a flat face, where tangent alone leaves a jump in curvature; G1 (absent): tangent only. A true radius meets its faces tangent only: G2 on its edges pulls the patch off the scan. Ignored on a crease; held only where both patches have 3 spans or more across the curve (reverse.network.read answers g2Held: false where it was not).')
 
@@ -85,7 +127,7 @@ const spansIn = int(`Spans of the strip along the curve, ${SPANS_MIN}–${SPANS_
 const curveIn = (whole: boolean) =>
   obj(
     {
-      points: arr(pointIn, 'The first end, the grips, the last end, each taken onto the scan; a point within snap of an earlier curve joins it there.', { minItems: 2 }),
+      points: arr(placeIn, 'The first end, the grips, the last end, each taken onto the scan; a point within snap of an earlier curve joins it there; a name or { node } is that node.', { minItems: 2 }),
       crease: bool('A fold: the patches either side meet at an angle (tangent when left out).'),
       continuity: continuityIn,
       spans: spansIn,
@@ -167,7 +209,16 @@ class Placing {
   /** The ids each curve given became, in order along it. */
   readonly made: number[][] = []
   readonly joined: Joined[] = []
-  readonly offScan: { given: number; point: number; mm: number }[] = []
+  readonly offScan: ({ given: number; point: number; mm: number } | { name: string; mm: number })[] = []
+  /** The nodes named by `nodes`, and what each landed on. */
+  readonly names = new Map<string, number>()
+  readonly named: { name: string; node: number; on: 'new' | 'node' | 'grip' | 'curve'; of?: number }[] = []
+  /** The nodes made here where nothing was: let go if no curve comes to
+   *  them — a name no curve gave, a corner of a patch not placed. */
+  private madeHere = new Set<number>()
+  /** The patches given: the cell each filled, or why not. */
+  readonly placed: { patch: number; corners: number[]; cell: number }[] = []
+  readonly notPlaced: { patch: number; refused: string; at?: Vec3 }[] = []
 
   constructor(
     readonly paths: ScanPaths,
@@ -234,20 +285,77 @@ class Placing {
     return best
   }
 
+  /** A place given, resolved: a node — named, or by id — or a point on the
+   *  scan. `where` names it in a refusal. */
+  resolve(p: PlaceIn, where: string, given?: number, point?: number): { node: number } | { at: Vec3 } {
+    if (typeof p === 'string') {
+      const node = this.names.get(p)
+      if (node === undefined) return invalid(`${where}: no node is named “${p}” — name it in nodes${this.names.size > 0 ? ` (named: ${[...this.names.keys()].join(', ')})` : ''}.`)
+      return { node }
+    }
+    if (!Array.isArray(p)) {
+      if (!this.d.nodes.some((n) => n.id === p.node)) throw new CommandError('not_found', `${where}: the network has no node ${p.node} — it has ${this.d.nodes.map((n) => n.id).join(', ') || 'none'} (reverse.network.read).`)
+      return { node: p.node }
+    }
+    return { at: this.onScan(p as Vec3, given, point) }
+  }
+
+  /** The points named, each a node: the network's within snap, else new. */
+  nameNodes(nodes: readonly NodeIn[]): void {
+    for (const [k, n] of nodes.entries()) {
+      if (this.names.has(n.name)) invalid(`nodes[${k}]: “${n.name}” is named twice — each name once.`)
+      const c = this.paths.closest(n.at)
+      if (!c) throw new CommandError('no_scan', 'The scan has no triangles to draw on.')
+      if (c.distance > OFF_SCAN_MM) this.offScan.push({ name: n.name, mm: round3(c.distance) })
+      const at: Vec3 = [c.point[0], c.point[1], c.point[2]]
+      const hit = this.hitAt(at, new Set())
+      if (hit) {
+        const j = this.nodeFor(hit)
+        this.named.push({ name: n.name, node: j.node, on: j.on, ...(j.of !== undefined ? { of: j.of } : {}) })
+        this.names.set(n.name, j.node)
+      } else {
+        const node = this.newNode(at)
+        this.named.push({ name: n.name, node, on: 'new' })
+        this.names.set(n.name, node)
+      }
+    }
+  }
+
+  /** The nodes made here that no curve came to, let go: the names among
+   *  them. */
+  dropUnusedNodes(): string[] {
+    const used = new Set(this.d.curves.flatMap((c) => [c.from, c.to]))
+    const unused = [...this.madeHere].filter((id) => !used.has(id))
+    if (unused.length === 0) return []
+    const gone = new Set(unused)
+    this.d = { ...this.d, nodes: this.d.nodes.filter((n) => !gone.has(n.id)) }
+    return [...this.names].filter(([, id]) => gone.has(id)).map(([name]) => name)
+  }
+
+  /** A patch's corner, a node: named, by id, or at a point — the network's
+   *  node, grip or curve there within snap, else a new node. */
+  cornerNode(p: PlaceIn, where: string): number {
+    const r = this.resolve(p, where)
+    if ('node' in r) return r.node
+    const hit = this.hitAt(r.at, new Set())
+    return hit ? this.nodeFor(hit).node : this.newNode(r.at)
+  }
+
   /** A new node where nothing is. */
   private newNode(at: Vec3): number {
     const id = this.d.nextId
     this.d = { ...this.d, nodes: [...this.d.nodes, { id, at: [...at] as Vec3 }], nextId: id + 1 }
+    this.madeHere.add(id)
     return id
   }
 
   /** The node a hit is: the node itself, or one made by splitting the curve
    *  there — at a grip, the grip becomes the node. The curve given that the
    *  split curve came of takes its second half too, after the first. */
-  private nodeFor(hit: Hit, given: number, point: number): number {
+  private nodeFor(hit: Hit, given?: number, point?: number): { node: number; on: 'node' | 'grip' | 'curve'; of?: number } {
     if (hit.kind === 'node') {
-      this.joined.push({ given, point, node: hit.node, on: 'node' })
-      return hit.node
+      if (given !== undefined && point !== undefined) this.joined.push({ given, point, node: hit.node, on: 'node' })
+      return { node: hit.node, on: 'node' }
     }
     const c = this.d.curves.find((x) => x.id === hit.curve)!
     const at = hit.kind === 'grip' ? c.via[hit.index] : hit.at
@@ -259,30 +367,38 @@ class Placing {
       const k = ids.indexOf(hit.curve)
       if (k >= 0) ids.splice(k + 1, 0, second)
     }
-    this.joined.push({ given, point, node: split.node, on: hit.kind, of: hit.curve })
-    return split.node
+    if (given !== undefined && point !== undefined) this.joined.push({ given, point, node: split.node, on: hit.kind, of: hit.curve })
+    return { node: split.node, on: hit.kind, of: hit.curve }
   }
 
   /** A curve given, placed: its points onto the scan, each end — and each
    *  grip that lands on the network — a node, the curve cut at every grip
    *  that is one, and its own fields on every piece of it. */
   place(input: CurveIn, i: number, picks: { along?: NetworkCurve['along']; side?: NetworkCurve['side'] }): number[] {
-    const pts = input.points.map((p, k) => this.onScan(p, i, k))
+    const refs = input.points.map((p, k) => this.resolve(p, `curves[${i}].points[${k}]`, i, k))
     const own = new Set<number>()
     const ids: number[] = []
     this.made.push(ids)
-    const first = this.hitAt(pts[0], own)
-    let start = first ? this.nodeFor(first, i, 0) : this.newNode(pts[0])
+    // A named point or a node given is that node: a hit, whatever is near.
+    const hitOf = (k: number): Hit | null => {
+      const r = refs[k]
+      return 'node' in r ? { kind: 'node', node: r.node } : this.hitAt(r.at, own)
+    }
+    const nodeAt = (k: number, hit: Hit | null): number => {
+      const r = refs[k]
+      return hit ? this.nodeFor(hit, i, k).node : this.newNode((r as { at: Vec3 }).at)
+    }
+    let start = nodeAt(0, hitOf(0))
     let grips: Vec3[] = []
     let from = 0
-    for (let k = 1; k < pts.length; k++) {
-      const last = k === pts.length - 1
-      const hit = this.hitAt(pts[k], own)
+    for (let k = 1; k < refs.length; k++) {
+      const last = k === refs.length - 1
+      const hit = hitOf(k)
       if (!hit && !last) {
-        grips.push(pts[k])
+        grips.push((refs[k] as { at: Vec3 }).at)
         continue
       }
-      const end = hit ? this.nodeFor(hit, i, k) : this.newNode(pts[k])
+      const end = nodeAt(k, hit)
       const had = this.d.curves.length
       const d = addCurve(this.d, { node: start }, grips, { node: end })
       if (d.curves.length === had)
@@ -351,9 +467,149 @@ function picksOf(s: ReverseSession, input: Pick<CurveIn, 'along' | 'side'>, at: 
 
 /** The regions the draft's curves close, read off the scan as the build
  *  reads them, with its seeds. */
-function cellsOf(p: ScanPaths, d: NetworkDraft) {
+function cellsOf(p: ScanPaths, d: Pick<NetworkDraft, 'nodes' | 'curves' | 'cells'>) {
   const traced = traceNetwork(p, d.nodes, d.curves)
-  return { traced, cells: readCells(p, traced.nodes, traced.curves, d.cells.map((c) => c.seed)) }
+  return { traced, cells: readCells(p, traced.nodes, traced.curves, d.cells.map((c) => c.seed), d.cells.map(cornersOfCell)) }
+}
+
+/** A cell's corners as the build takes them: given, where three or more
+ *  are (a patch placed by its corners), else the 30° rule's. */
+const cornersOfCell = (c: NetworkDraft['cells'][number]): ReadonlySet<number> | undefined => (c.corners && c.corners.length >= 3 ? new Set(c.corners) : undefined)
+
+/** The patches given, each placed by its corners (addPatch, as the panel
+ *  places one): its corners made nodes, each side the curve or chain
+ *  already joining them or a new one along the scan, and its region filled
+ *  with those corners as the cell's — found from a point inside, given or
+ *  tried about the corners, read as the build reads it. A patch whose
+ *  region does not read as theirs is said why and left unfilled; its
+ *  curves stay. */
+function placePatches(pl: Placing, patches: readonly PatchIn[], label = 'patches'): void {
+  for (const [k, p] of patches.entries()) {
+    const where = `${label}[${k}]`
+    if (p.sides && p.sides.length !== p.corners.length) invalid(`${where}.sides: ${p.sides.length} given for ${p.corners.length} corners — one per side, from corner i to i + 1 ([] where it has no points).`)
+    const ids = p.corners.map((c, j) => pl.cornerNode(c, `${where}.corners[${j}]`))
+    const twice = ids.findIndex((id, j) => ids.indexOf(id) !== j)
+    if (twice >= 0) {
+      pl.notPlaced.push({ patch: k, refused: `corners ${ids.indexOf(ids[twice])} and ${twice} land on one node (${ids[twice]}) — move one off it (snap is ${pl.snap} mm), or give fewer corners` })
+      continue
+    }
+    const vias = p.sides?.map((s) => s.map((q) => pl.onScan(q)))
+    pl.d = addPatch(pl.d, ids.map((node) => ({ node })), { closed: true, seed: null, ...(vias ? { vias } : {}) })
+    const key = [...ids].sort((a, b) => a - b).join(',')
+    const had = pl.d.cells.findIndex((c) => c.corners && [...c.corners].sort((a, b) => a - b).join(',') === key)
+    if (had >= 0) {
+      pl.placed.push({ patch: k, corners: ids, cell: had })
+      continue
+    }
+    const found = seedFor(pl, ids, p.at ? pl.onScan(p.at) : null)
+    if ('refused' in found) {
+      pl.notPlaced.push({ patch: k, refused: found.refused, ...(found.at ? { at: at4(found.at) } : {}) })
+      continue
+    }
+    pl.d = { ...pl.d, cells: [...pl.d.cells, { seed: found.seed, corners: ids }] }
+    pl.placed.push({ patch: k, corners: ids, cell: pl.d.cells.length - 1 })
+  }
+}
+
+/** A point inside the region the corners close — `at`, or tried at their
+ *  middle and between it and each side — that reads, with the cells there
+ *  already, as a cell of exactly those corners; or why none does. */
+function seedFor(pl: Placing, ids: readonly number[], at: Vec3 | null): { seed: Vec3 } | { refused: string; at?: Vec3 } {
+  const nodeAt = new Map(pl.d.nodes.map((n) => [n.id, n.at]))
+  const pts = ids.map((id) => nodeAt.get(id)!)
+  const mid: Vec3 = [0, 1, 2].map((a) => pts.reduce((s, q) => s + q[a], 0) / pts.length) as Vec3
+  const tries: Vec3[] = at
+    ? [at]
+    : [mid, ...pts.map((q, i) => {
+        const r = pts[(i + 1) % pts.length]
+        return [0, 1, 2].map((a) => (q[a] + r[a] + 2 * mid[a]) / 4) as Vec3
+      })]
+  const traced = traceNetwork(pl.paths, pl.d.nodes, pl.d.curves)
+  const want = new Set(ids)
+  let first: { refused: string; at?: Vec3 } | null = null
+  for (const t of tries) {
+    const seed = pl.onScan(t)
+    const read = readCells(pl.paths, traced.nodes, traced.curves, [...pl.d.cells.map((c) => c.seed), seed], [...pl.d.cells.map(cornersOfCell), want]).cells.at(-1)!
+    if (read.status === 'ok' && read.corners.length === want.size && read.corners.every((c) => want.has(c))) return { seed }
+    if (!first) {
+      if (read.status === 'refused') first = { refused: `${at ? 'the point inside it' : 'its region'}: ${read.message}`, ...(read.at ? { at: read.at } : {}) }
+      else first = { refused: `${at ? 'the point given lies' : 'the points tried lie'} in a region of corners ${read.corners.join(', ')}, not ${ids.join(', ')} — its sides do not close round one region; check: true shows the faces` }
+    }
+  }
+  if (traced.lost.length > 0) return { refused: `curve${traced.lost.length === 1 ? '' : 's'} ${traced.lost.join(', ')} found no path along the scan` }
+  return first ?? { refused: 'no region closes round its corners' }
+}
+
+/** Where each curve end nothing meets came nearest to meeting something:
+ *  the nearest other node and the nearest other curve, mm. */
+function nearMisses(pl: Placing): { node: number; at: Vec3; nearestNode?: { node: number; mm: number }; nearestCurve?: { curve: number; mm: number } }[] {
+  return openEnds(pl.d).map((o) => {
+    const own = pl.d.curves.find((c) => c.from === o.node || c.to === o.node)
+    let nearestNode: { node: number; mm: number } | undefined
+    for (const n of pl.d.nodes) {
+      if (n.id === o.node) continue
+      const mm = dist(n.at, o.at)
+      if (!nearestNode || mm < nearestNode.mm) nearestNode = { node: n.id, mm }
+    }
+    let nearestCurve: { curve: number; mm: number } | undefined
+    for (const c of pl.d.curves) {
+      if (c === own) continue
+      const t = pl.traceOf(c)
+      const near = t ? nearestOnTrace(t, o.at) : null
+      if (near && (!nearestCurve || near.d < nearestCurve.mm)) nearestCurve = { curve: c.id, mm: near.d }
+    }
+    return {
+      ...o,
+      ...(nearestNode ? { nearestNode: { node: nearestNode.node, mm: round3(nearestNode.mm) } } : {}),
+      ...(nearestCurve ? { nearestCurve: { curve: nearestCurve.curve, mm: round3(nearestCurve.mm) } } : {}),
+    }
+  })
+}
+
+/** How many of the graph's faces a check lists. */
+const FACES_SHOWN = 24
+/** The band either side of CORNER_DEG a check warns of, deg. */
+const NEAR_CORNER_DEG = 10
+
+/** What a network would be, read as the build reads it, nothing changed:
+ *  its cells, the regions left unfilled, the open ends and what each came
+ *  nearest, the graph's faces with the turn at each node, and the nodes
+ *  turning near the corner rule's 30°. */
+function checkAnswer(pl: Placing, kept: Json): Json {
+  const { traced, cells } = cellsOf(pl.paths, pl.d)
+  const nodeOf = new Map(traced.nodes.map((n) => [n.id, n]))
+  // The faces a cell could be: none that runs a curve both ways (a curve
+  // ending inside it), and not the largest, the network's outside.
+  const faces = cells.faces
+    .map((f) => ({ f, turns: faceTurns(f, traced.curves) }))
+    .filter(({ f }) => !f.edges.some((h) => f.edges.some((g) => g.curve === h.curve && g.forward !== h.forward)))
+  if (faces.length > 1) faces.splice(faces.indexOf(faces.reduce((a, b) => (b.f.edges.length > a.f.edges.length ? b : a))), 1)
+  const near30 = new Map<number, number>()
+  for (const { f, turns } of faces) {
+    f.nodes.forEach((n, i) => {
+      if (nodeOf.get(n)?.corner !== undefined) return
+      if (Math.abs(turns[i] - CORNER_DEG) <= NEAR_CORNER_DEG && !near30.has(n)) near30.set(n, turns[i])
+    })
+  }
+  const ok = cells.cells.filter((c) => c.status === 'ok').length
+  return {
+    check: true,
+    changed: false,
+    ...kept,
+    counts: { nodes: pl.d.nodes.length, curves: pl.d.curves.length, cells: pl.d.cells.length, wouldFill: ok },
+    cells: cells.cells.map((c, i) => (c.status === 'ok' ? { cell: i, seed: at4(c.seed), sides: c.corners.length, corners: c.corners } : { cell: i, seed: at4(c.seed), refused: c.message, ...(c.at ? { at: at4(c.at) } : {}) })),
+    ...(cells.unfilled.length > 0 ? { unfilled: cells.unfilled.map((u) => ({ seed: at4(u.seed), sides: u.sides })) } : {}),
+    ...(openEnds(pl.d).length > 0 ? { openEnds: nearMisses(pl).slice(0, OPEN_SHOWN) } : {}),
+    ...(traced.lost.length > 0 ? { lost: traced.lost } : {}),
+    faces: faces.slice(0, FACES_SHOWN).map(({ f, turns }) => ({
+      nodes: f.nodes,
+      curves: f.edges.map((h) => h.curve),
+      turns: turns.map((t) => Math.round(t * 10) / 10),
+      sidesByRule: f.nodes.filter((n, i) => nodeOf.get(n)?.corner ?? turns[i] > CORNER_DEG).length,
+    })),
+    ...(faces.length > FACES_SHOWN ? { facesFound: faces.length } : {}),
+    ...(near30.size > 0 ? { near30: [...near30].map(([node, t]) => ({ node, at: at4(nodeOf.get(node)!.at), turn: Math.round(t * 10) / 10 })) } : {}),
+  }
 }
 
 /** The nodes a single curve end comes to: nothing closes there. */
@@ -378,12 +634,17 @@ function filled(pl: Placing, fill: FillIn): NetworkDraft {
 function nothingFilled(pl: Placing): never {
   const { traced, cells } = cellsOf(pl.paths, pl.d)
   const why: string[] = []
-  const open = openEnds(pl.d)
-  if (open.length > 0) why.push(`${open.length} curve end${open.length === 1 ? '' : 's'} meet${open.length === 1 ? 's' : ''} no other — at ${open.slice(0, 6).map((o) => `node ${o.node} (${o.at.join(', ')})`).join(', ')}${open.length > 6 ? ', …' : ''}: end each curve on a node or on another curve, within snap`)
+  const open = nearMisses(pl)
+  const missed = (o: (typeof open)[number]) => {
+    const n = o.nearestNode && (!o.nearestCurve || o.nearestNode.mm <= o.nearestCurve.mm) ? `${o.nearestNode.mm} mm from node ${o.nearestNode.node}` : o.nearestCurve ? `${o.nearestCurve.mm} mm from curve ${o.nearestCurve.curve}` : ''
+    return `node ${o.node} (${o.at.join(', ')})${n ? `, ${n}` : ''}`
+  }
+  if (open.length > 0) why.push(`${open.length} curve end${open.length === 1 ? '' : 's'} meet${open.length === 1 ? 's' : ''} no other — at ${open.slice(0, 6).map(missed).join(', ')}${open.length > 6 ? ', …' : ''}: end each curve on a node or on another curve, within snap (${pl.snap} mm), or name the node in nodes and give the name`)
+  for (const n of pl.notPlaced.slice(0, 4)) why.push(`patches[${n.patch}]: ${n.refused}`)
   if (traced.lost.length > 0) why.push(`curve${traced.lost.length === 1 ? '' : 's'} ${traced.lost.join(', ')} found no path along the scan`)
   const refused = cells.cells.filter((c) => c.status === 'refused')
   if (refused.length > 0) why.push(`the regions asked for: ${refused.slice(0, 4).map((c) => `at (${at4(c.seed).join(', ')}) ${'message' in c ? c.message : ''}`).join('; ')}`)
-  return invalid(`The curves close no region of three to six sides to fill, so there is no network to make${why.length > 0 ? ` — ${why.join('; ')}` : ' — round each region with curves that end on one another'}. Nothing was changed.`)
+  return invalid(`The curves close no region of three to six sides to fill, so there is no network to make${why.length > 0 ? ` — ${why.join('; ')}` : ' — round each region with curves that end on one another'}. Nothing was changed; check: true reads the faces and turns.`)
 }
 
 // ---- answers -----------------------------------------------------------------------
@@ -439,7 +700,7 @@ function changedAnswer(s: ReverseSession, id: number, kept: Json, detail: 'none'
   const failed = failures()
   const status = f ? featureBrief(f, false).status : 'removed'
   const line = f ? lineOf(f, report) : ''
-  if (detail === 'none') return { id, status, line, ...('curves' in kept ? { curves: kept.curves } : {}), ...('added' in kept ? { added: kept.added } : {}), rollback: barOut(), ...(failed.length > 0 ? { failed } : {}) }
+  if (detail === 'none') return { id, status, line, ...('curves' in kept ? { curves: kept.curves } : {}), ...('added' in kept ? { added: kept.added } : {}), ...('placed' in kept ? { placed: kept.placed } : {}), ...('notPlaced' in kept ? { notPlaced: kept.notPlaced } : {}), rollback: barOut(), ...(failed.length > 0 ? { failed } : {}) }
   const open = f ? openEnds(f) : []
   return {
     feature: f ? featureBrief(f, false) : null,
@@ -483,44 +744,74 @@ const createIn = (whole: boolean) =>
   obj(
     {
       name: str('The feature’s name; “Patch network n” when left out. Unique across sketches and features.', { minLength: 1 }),
+      nodes: nodesIn,
       curves: curvesIn('The curves, in order: each joins the curves before it where its points land on them.', whole),
+      patches: whole ? patchesWhole : { ...patchesWhole, description: PATCHES_SAID },
       fill: fillIn,
       snap: snapIn,
       fit: fitIn,
+      check: checkIn,
       detail: detailIn,
     },
-    ['curves'],
+    [],
   )
 const CREATE_WHOLE = createIn(true)
 
-export const networkCreate: Command<{ name?: string; curves: CurveIn[]; fill?: FillIn; snap?: number; fit?: { smoothness?: number; robust?: boolean; tolerance?: number }; detail?: 'none' | 'brief' }> = {
+interface CreateIn {
+  name?: string
+  nodes?: NodeIn[]
+  curves?: CurveIn[]
+  patches?: PatchIn[]
+  fill?: FillIn
+  snap?: number
+  fit?: { smoothness?: number; robust?: boolean; tolerance?: number }
+  check?: boolean
+  detail?: 'none' | 'brief'
+}
+
+export const networkCreate: Command<CreateIn> = {
   name: 'create',
   title: 'Make a patch network',
   description:
-    `Make a Patch network as the panel’s box makes one: curves drawn on the scan, the regions they close filled with B-spline patches fitted to the scan together — neighbours share the curve between them exactly and meet tangent across it, unless it is a crease. One body: a sheet, or a solid where the network closes — a fitted surface model, not a parametric one, for fold-back, several patches meeting tangent, and creases. Each curve is its points in order (first end, grips, last end), each taken onto the scan (offScan for one more than ${OFF_SCAN_MM} mm off it), the curve following the scan between them; curves meet only at their points — a point within snap of a node, a grip or the run of a curve given before is a node of both (joined). A region closes with three to six sides; fill: "all" (the default) fills every closed region, or give a point inside each. One undo step. Returns the feature’s row and result, line (the box’s status line), curves (the ids each curve given became), joined, offScan, openEnds, patches (rms, max, net), the cells refused and why, unfilled and the bodies changed; reverse.network.read reads it whole, reverse.network.edit changes it.`,
+    `Make a Patch network as the panel’s box makes one: curves drawn on the scan, the regions they close filled with B-spline patches fitted to the scan together — neighbours share the curve between them exactly and meet tangent across it, unless it is a crease. One body: a sheet, or a solid where the network closes — a fitted surface model, not a parametric one, for fold-back, several patches meeting tangent, and creases. Each curve is its points in order (first end, grips, last end), each taken onto the scan (offScan for one more than ${OFF_SCAN_MM} mm off it), the curve following the scan between them; curves meet only at their points — a point within snap of a node, a grip or the run of a curve given before is a node of both (joined). A region closes with three to six sides, its corners where the boundary turns over 30°; fill: "all" fills every closed region, or give a point inside each. Surer: nodes names points (names: their ids) — a name in a curve's points or a patch's corners is that node exactly — and patches places each patch by its corners, its sides the curves joining them or new ones along the scan, its corners those given (placed, or notPlaced and why); fill is "all" by default only without patches. Placed in order: nodes, curves, patches, fill. check: true answers what would be made and changes nothing — do it first when unsure. One undo step. Returns the feature’s row and result, line (the box’s status line), curves (the ids each curve given became), joined, offScan, openEnds, patches (rms, max, net), the cells refused and why, unfilled and the bodies changed; reverse.network.read reads it whole, reverse.network.edit changes it.`,
   input: createIn(false),
   label: ({ name }) => `add patch network${typeof name === 'string' ? ` “${name}”` : ''}`,
   run: async (input) => {
     holdTo(CREATE_WHOLE, input)
-    const { name, curves, fill = 'all', snap = SNAP_MM, fit, detail = 'brief' } = input
+    const { name, nodes, curves = [], patches, snap = SNAP_MM, fit, check = false, detail = 'brief' } = input
+    const fill = input.fill ?? (patches ? undefined : 'all')
+    if (curves.length === 0 && !patches) invalid('Give curves, patches or both — a network is drawn with them.')
     requireFreeName(name)
     const s = await ready()
     const pl = new Placing(scanPaths(s), emptyNetworkDraft(), snap)
     if (fit) pl.d = setNetworkFit(pl.d, fit)
+    if (nodes) pl.nameNodes(nodes)
     curves.forEach((c, i) => pl.place(c, i, picksOf(s, c, `curves[${i}]`)))
-    pl.d = filled(pl, fill)
+    if (patches) placePatches(pl, patches)
+    if (fill !== undefined) pl.d = filled(pl, fill)
+    const unused = pl.dropUnusedNodes()
+    const kept = { ...placedOut(pl, 'curves'), ...(unused.length > 0 ? { unusedNames: unused } : {}) }
+    if (check) return checkAnswer(pl, kept)
     if (!networkReady(pl.d)) nothingFilled(pl)
     const before = bodyRows(s)
     const id = await commit(s, pl.d, { ...(name !== undefined ? { name } : {}) })
-    return changedAnswer(s, id, placedOut(pl, 'curves'), detail, before)
+    return changedAnswer(s, id, kept, detail, before)
   },
 }
 
 /** What placing curves said: the ids each became, and what joined. */
 const placedOut = (pl: Placing, key: 'curves' | 'added'): Json => ({
-  [key]: pl.made,
+  ...(pl.made.length > 0 ? { [key]: pl.made } : {}),
   ...(pl.joined.length > 0 ? { joined: pl.joined } : {}),
   ...(pl.offScan.length > 0 ? { offScan: pl.offScan } : {}),
+  ...namedOut(pl),
+})
+
+/** What the names and patches given came to. */
+const namedOut = (pl: Placing): Json => ({
+  ...(pl.names.size > 0 ? { names: Object.fromEntries(pl.names), named: pl.named } : {}),
+  ...(pl.placed.length > 0 ? { placed: pl.placed } : {}),
+  ...(pl.notPlaced.length > 0 ? { notPlaced: pl.notPlaced } : {}),
 })
 
 interface SetIn {
@@ -540,7 +831,10 @@ interface EditIn {
   move?: MoveIn[]
   remove?: { curves?: number[]; nodes?: number[]; grips?: { curve: number; index: number }[] }
   grips?: { curve: number; at: Vec3 }[]
+  nodes?: NodeIn[]
   add?: CurveIn[]
+  patches?: PatchIn[]
+  check?: boolean
   unfill?: 'all' | number[]
   fill?: FillIn
   fit?: { smoothness?: number; robust?: boolean; tolerance?: number }
@@ -584,7 +878,10 @@ const editIn = (whole: boolean) =>
         'What is taken out.',
       ),
       grips: arr(obj({ curve: int('The curve’s id.'), at: pointIn }, ['curve', 'at']), 'Grips put into curves.', { minItems: 1 }),
+      nodes: whole ? nodesIn : { type: 'array', description: 'Points named, as reverse.network.create takes them: [{ name, at }].' },
       add: curvesIn('Curves added, as reverse.network.create takes them.', whole),
+      patches: whole ? patchesWhole : patchesListed,
+      check: checkIn,
       unfill: oneOf([enumOf(['all']), arr(int('', { minimum: 0 }), '', { minItems: 1 })], 'Cells emptied: by index, or "all".'),
       fill: fillIn,
       fit: fitIn,
@@ -600,7 +897,7 @@ export const networkEdit: Command<EditIn> = {
   name: 'edit',
   title: 'Edit a patch network',
   description:
-    'Change a Patch network as reopening its box and drawing does, in one undo step, the network built again after. Curves, nodes, grips and cells are named by the ids and indices reverse.network.read gives before the edit, and the changes go in this order: set (per curve: crease; spans, null back to Auto; along and side, null letting either go), move (a node or a curve’s grip to a point, taken onto the scan, the curves through it following), remove (grips; curves, with the nodes no other curve ends at; nodes, with every curve ending at them), grips (a grip put into a curve on its run nearest the point: on the curve it keeps its course, off it bends the curve there), add (curves as reverse.network.create takes them, joined where their points land on the network; added gives their ids), unfill and fill (cells by index or "all"; a network keeps one filled region at least), fit and name. Answers as reverse.network.create.',
+    'Change a Patch network as reopening its box and drawing does, in one undo step, the network built again after. Curves, nodes, grips and cells are named by the ids and indices reverse.network.read gives before the edit, and the changes go in this order: set (per curve: crease; spans, null back to Auto; along and side, null letting either go), move (a node or a curve’s grip to a point, taken onto the scan, the curves through it following), remove (grips; curves, with the nodes no other curve ends at; nodes, with every curve ending at them), grips (a grip put into a curve on its run nearest the point: on the curve it keeps its course, off it bends the curve there), add (curves as reverse.network.create takes them, joined where their points land on the network; added gives their ids), nodes and add (names, then curves as reverse.network.create takes them, joined where their points land on the network; added gives their ids; a point may be { node: id }), unfill (cells by index or "all"), patches (as create takes them: placed, notPlaced), fill ("all" or points; a network keeps one filled region at least), fit and name. check: true answers what the network would be after the edit and changes nothing — alone, it reads the network as it is. Answers as reverse.network.create.',
   input: editIn(false),
   label: ({ feature }) => {
     try {
@@ -611,10 +908,10 @@ export const networkEdit: Command<EditIn> = {
   },
   run: async (input) => {
     holdTo(EDIT_WHOLE, input)
-    const { feature, set, move, remove, grips, add, unfill, fill, fit, name, snap = SNAP_MM, detail = 'brief' } = input
+    const { feature, set, move, remove, grips, nodes, add, patches, check = false, unfill, fill, fit, name, snap = SNAP_MM, detail = 'brief' } = input
     const f = networkOf(feature)
     if (!re().features.includes(f)) throw new CommandError('invalid_state', `${f.name} is below the rollback bar — move the bar (reverse.feature.rollback) to edit it.`)
-    if ([set, move, remove, grips, add, unfill, fill, fit, name].every((x) => x === undefined)) invalid('Nothing to change — give set, move, remove, grips, add, unfill, fill, fit or name.')
+    if ([set, move, remove, grips, nodes, add, patches, unfill, fill, fit, name].every((x) => x === undefined) && !check) invalid('Nothing to change — give set, move, remove, grips, nodes, add, patches, unfill, fill, fit or name (or check: true to read it).')
     requireFreeName(name, f.id)
     // Every id and index named, checked against the network as read.
     const curveIds = new Set(f.curves.map((c) => c.id))
@@ -692,13 +989,18 @@ export const networkEdit: Command<EditIn> = {
       const near = t ? nearestOnTrace(t, at) : null
       pl.d = insertGrip(pl.d, g.curve, near?.run ?? c.via.length, at)
     }
-    // add: curves joined to the network as it now stands.
+    // nodes, then add: curves joined to the network as it now stands.
+    if (nodes) pl.nameNodes(nodes)
     for (const [i, c] of (add ?? []).entries()) pl.place(c, i, picksOf(s, c, `add[${i}]`))
-    // unfill, then fill.
+    // unfill, then patches, then fill — which leaves the patches' regions.
     if (unfill === 'all') pl.d = { ...pl.d, cells: [] }
     else for (const i of [...(unfill ?? [])].sort((a, b) => b - a)) pl.d = removeSeed(pl.d, i)
+    if (patches) placePatches(pl, patches)
     if (fill !== undefined) pl.d = filled(pl, fill)
     if (fit) pl.d = setNetworkFit(pl.d, fit)
+    const unused = pl.dropUnusedNodes()
+    const kept: Json = { ...(add || nodes || patches ? placedOut(pl, 'added') : {}), ...(unused.length > 0 ? { unusedNames: unused } : {}) }
+    if (check) return checkAnswer(pl, kept)
     if (pl.d.curves.length === 0) invalid(`That leaves ${f.name} with no curves — remove the feature instead (reverse.feature.remove).`)
     if (!networkReady(pl.d)) {
       if (unfill !== undefined && fill === undefined) invalid(`That leaves no region of ${f.name} filled, and a network keeps one at least — fill one, or remove the feature (reverse.feature.remove).`)
@@ -706,7 +1008,7 @@ export const networkEdit: Command<EditIn> = {
     }
     const before = bodyRows(s)
     const id = await commit(s, pl.d, { edit: f.id, ...(name !== undefined ? { name } : {}) })
-    return changedAnswer(s, id, add ? placedOut(pl, 'added') : {}, detail, before)
+    return changedAnswer(s, id, kept, detail, before)
   },
 }
 

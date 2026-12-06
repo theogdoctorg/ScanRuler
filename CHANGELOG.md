@@ -7,6 +7,24 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A patch network can be given by its corners, with named points, and
+  read before it is made** (2026-12-05, Reverse engineer). An agent drawing
+  a network had to land each curve's ends within 0.5 mm of the curves given
+  before it, after every point was taken onto the scan on its own, and the
+  cells' corners were wherever the boundary turned more than 30°: points read
+  off fits and sections missed each other by a little, a blend cell whose
+  corners turned 25° read as two sides, and a refused call left nothing to
+  look at. `reverse.network.create` and `edit` now take `nodes` (points
+  named; a name given as a curve's point or a patch's corner is that node
+  exactly) and `patches` (each patch by its corners in order, as the network
+  box places one by clicking them: each side the curve already joining two
+  corners or a new one along the scan, the cell's corners those given, not
+  the 30° rule's — answered as `placed`, or `notPlaced` and why). A point may
+  also be `{ node }`. `check: true` answers what the network would be and
+  changes nothing: the cells, the regions left unfilled, each open end with
+  how far it came from the nearest node and curve, the faces with the turn at
+  each node, and the nodes turning near 30°. The "close no region" refusal
+  now gives those distances too.
 - **A patch network's curve can be held curvature-continuous (G2)**
   (2026-12-01, Reverse engineer). Tangent alone, the patches either side of a
   curve meet at the same slope but not the same bend: where a moulded blend
