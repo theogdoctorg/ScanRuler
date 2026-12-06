@@ -138,22 +138,101 @@ export function cellMesh(scan: ScanPaths, triangles: ArrayLike<number>, holes: r
     return `it is a ring, not a disk — another boundary inside it at (${[positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]].map((x) => x.toFixed(1)).join(', ')})`
   }
   const loop = loops[0]
-  // Each corner at the loop's vertex nearest it, in the corners' order.
-  const cornerAt = corners.map((c) => {
+  const cornerAt = cornersOnLoop(positions, loop, corners)
+  if (typeof cornerAt === 'string') return cornerAt
+  return { positions: Float64Array.from(positions), scanVertex: Int32Array.from(scanVertex), triangles: Uint32Array.from(tri), loop, cornerAt }
+}
+
+/** How many of the loop's vertices nearest the first corner are tried as
+ *  its place, when the corners' nearest vertices come out of order. */
+const FIRST_TRIES = 8
+/** How far, in the loop's mean edge, a corner may land from its node when
+ *  placed in order before it is taken for a side that doubles back. */
+const CORNER_REACH_EDGES = 3
+
+/** Where each corner is on the loop, in order round it. Each at the loop's
+ *  vertex nearest it, where those come round in the corners' order — and
+ *  where they do not, which a cell only a scan edge or two wide gives,
+ *  its far side as near a corner as its own, the vertices in order round
+ *  the loop nearest the corners in all (least total distance, by dynamic
+ *  programming from each of the first corner's nearest few), unless one
+ *  lands further from its corner than a few of the loop's edges: then a
+ *  side truly doubles back. */
+export function cornersOnLoop(positions: ArrayLike<number>, loop: readonly number[], corners: readonly Vec3[]): number[] | string {
+  const L = loop.length
+  const n = corners.length
+  const far = (i: number, c: Vec3) => Math.hypot(positions[loop[i] * 3] - c[0], positions[loop[i] * 3 + 1] - c[1], positions[loop[i] * 3 + 2] - c[2])
+  // Each corner at the loop's vertex nearest it.
+  const nearest = corners.map((c) => {
     let best = 0
     let bestD = Infinity
-    loop.forEach((v, i) => {
-      const d = Math.hypot(positions[v * 3] - c[0], positions[v * 3 + 1] - c[1], positions[v * 3 + 2] - c[2])
+    for (let i = 0; i < L; i++) {
+      const d = far(i, c)
       if (d < bestD) [bestD, best] = [d, i]
-    })
+    }
     return best
   })
-  // Round the loop from the first corner, the others come in order.
-  const rel = cornerAt.map((i) => (i - cornerAt[0] + loop.length) % loop.length)
-  for (let k = 1; k < rel.length; k++) {
-    if (!(rel[k] > rel[k - 1])) return 'its corners do not come round its boundary in order — a side doubles back on itself'
+  const rel = nearest.map((i) => (i - nearest[0] + L) % L)
+  let inOrder = true
+  for (let k = 1; k < n; k++) if (!(rel[k] > rel[k - 1])) inOrder = false
+  if (inOrder) return nearest
+  const doubles = 'its corners do not come round its boundary in order — a side doubles back on itself'
+  if (L < n) return doubles
+  let edge = 0
+  for (let i = 0; i < L; i++) {
+    const a = loop[i] * 3
+    const b = loop[(i + 1) % L] * 3
+    edge += Math.hypot(positions[b] - positions[a], positions[b + 1] - positions[a + 1], positions[b + 2] - positions[a + 2])
   }
-  return { positions: Float64Array.from(positions), scanVertex: Int32Array.from(scanVertex), triangles: Uint32Array.from(tri), loop, cornerAt }
+  const reach = (CORNER_REACH_EDGES * edge) / L
+  // A corner the region does not come near: its sides meet before it.
+  for (let k = 0; k < n; k++) {
+    const d = far(nearest[k], corners[k])
+    // units-ok: a cell's refusal from the build, in the build's millimetres, as the network's other refusals
+    if (d > reach) return `its region does not reach its corner at (${corners[k].map((x) => x.toFixed(1)).join(', ')}) — the nearest of it is ${d.toFixed(2)} mm off: two of its sides run together across the scan's triangles before that corner, the cell too narrow for the scan there; widen it, or leave it out`
+  }
+  // The corners in order round the loop, least total distance: for each
+  // place of the first, best[k][r] the least sum for corners 0…k with
+  // corner k at r round the loop from the first.
+  const firsts = Array.from({ length: L }, (_, i) => i)
+    .sort((a, b) => far(a, corners[0]) - far(b, corners[0]))
+    .slice(0, FIRST_TRIES)
+  let found: { sum: number; at: number[] } | null = null
+  const cost = new Float64Array(L)
+  const prev = new Float64Array(L)
+  const from: Int32Array[] = Array.from({ length: n }, () => new Int32Array(L))
+  for (const f of firsts) {
+    prev.fill(Infinity)
+    prev[0] = far(f, corners[0])
+    for (let k = 1; k < n; k++) {
+      cost.fill(Infinity)
+      // The least of prev before r, and where.
+      let runMin = Infinity
+      let runAt = -1
+      for (let r = 1; r < L; r++) {
+        if (prev[r - 1] < runMin) [runMin, runAt] = [prev[r - 1], r - 1]
+        if (runAt < 0 || r > L - (n - k)) continue
+        cost[r] = runMin + far((f + r) % L, corners[k])
+        from[k][r] = runAt
+      }
+      prev.set(cost)
+    }
+    let end = -1
+    let sum = Infinity
+    for (let r = 1; r < L; r++) if (prev[r] < sum) [sum, end] = [prev[r], r]
+    if (end < 0 || (found && sum >= found.sum)) continue
+    const at = new Array<number>(n)
+    at[n - 1] = end
+    for (let k = n - 1; k > 0; k--) at[k - 1] = from[k][at[k]]
+    found = { sum, at: at.map((r) => (f + r) % L) }
+  }
+  if (!found) return doubles
+  for (let k = 0; k < n; k++) {
+    const d = far(found.at[k], corners[k])
+    // units-ok: a cell's refusal from the build, in the build's millimetres, as the network's other refusals
+    if (d > reach) return `${doubles}: its corner at (${corners[k].map((x) => x.toFixed(1)).join(', ')}) lies ${d.toFixed(2)} mm from the nearest place on its boundary that keeps the corners in order`
+  }
+  return found.at
 }
 
 /** The polygon a cell is mapped onto: the unit square for four corners —

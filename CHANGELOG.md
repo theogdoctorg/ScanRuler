@@ -25,6 +25,22 @@ saves carry the same number as `appVersion`. How a release is cut is in
   how far it came from the nearest node and curve, the faces with the turn at
   each node, and the nodes turning near 30°. The "close no region" refusal
   now gives those distances too.
+- **Network curve ends join whatever they lie on, in any order; ends
+  can be closed and nodes held corners** (2026-12-05, Reverse engineer). A
+  curve's end joined only the curves given before it, so a divider drawn
+  before the loop round it was left with both ends open. Once every curve of
+  `reverse.network.create` or `edit` is placed, an end still open within
+  snap of any node, grip or curve now joins it (`closed` answers each, with
+  how far it moved); `close` (up to 5 mm) also meets open ends that near
+  each other at their middle. `nodes` takes `corner` (`{ node, corner }` for
+  one of the network's): true holds a node a corner of its cells whatever
+  the boundary turns there, false never, null the 30° rule. A cell whose
+  corners' nearest boundary points come out of order is placed in order
+  round its boundary where each still lands near its own corner; where the
+  boundary never comes near a corner — two sides running together through
+  one row of the scan's triangles, a cell narrower than about 1.5 × the
+  scan's spacing — the refusal now says so and by how far, instead of "a
+  side doubles back".
 - **A patch network's curve can be held curvature-continuous (G2)**
   (2026-12-01, Reverse engineer). Tangent alone, the patches either side of a
   curve meet at the same slope but not the same bend: where a moulded blend

@@ -92,7 +92,9 @@ const off = (p: Vec3, dx: number, dy: number): Vec3 => P(p[0] + dx, p[1] + dy)
 
 describe('patch networks by named corners and patches', () => {
   it('closes a loop by names where the same ends given as points miss by more than snap', async () => {
-    // Each curve's start 0.8 mm from the end before it: four open gaps.
+    // Each curve's start 0.8 mm from the end before it: four open gaps —
+    // but the first curve's start lies within snap of the last curve's run,
+    // given after it, and joins it there once every curve is placed.
     const loose = [
       { points: [A, B] },
       { points: [off(B, 0.6, 0.5), C] },
@@ -100,12 +102,16 @@ describe('patch networks by named corners and patches', () => {
       { points: [off(D, -0.6, -0.5), off(A, 0.5, -0.6)] },
     ]
     const missed = await refused('reverse.network.create', { curves: loose })
-    expect(missed.message).toMatch(/close no region .* 8 curve ends meet no other/)
+    expect(missed.message).toMatch(/close no region .* 6 curve ends meet no other/)
     // The refusal says how far each end came from meeting.
     expect(missed.message).toMatch(/0\.\d+ mm from node \d+/)
     // A check lists each open end with the nearest node: under 1 mm.
     const looked = await run<Checked>('reverse.network.create', { curves: loose, check: true })
-    expect(looked.openEnds?.length).toBe(8)
+    expect(looked.openEnds?.length).toBe(6)
+    const closed = (looked as unknown as { closed: { mm: number; on: string }[] }).closed
+    expect(closed.length).toBe(1)
+    // How far the end moved: onto the end node of the run it lay beside.
+    expect(closed[0].mm).toBeLessThan(1)
     for (const o of looked.openEnds ?? []) expect(o.nearestNode!.mm).toBeLessThan(1)
     expect(looked.counts.wouldFill).toBe(0)
 
@@ -228,5 +234,59 @@ describe('patch networks by named corners and patches', () => {
     expect((await refused('reverse.network.create', { nodes: [{ name: 'A', at: A }, { name: 'A', at: B }], curves: [{ points: ['A', C] }] })).message).toMatch(/named twice/)
     expect((await refused('reverse.network.create', { patches: [{ corners: [A, B, C], sides: [[]] }] })).message).toMatch(/1 given for 3 corners/)
     expect((await refused('reverse.network.create', {})).message).toMatch(/Give curves, patches or both/)
+  })
+})
+
+describe('open ends joined after placing, close, and corners held', () => {
+  it('joins an earlier curve’s end to the run of a curve given after it', async () => {
+    // The divider first; the outer loop after, its sides running past the
+    // divider's ends with no point there. Placed in one pass, the
+    // divider's ends would be left open.
+    const made = await run<Made & { closed?: { node: number; on: string; of?: number }[] }>('reverse.network.create', {
+      name: 'Halves',
+      curves: [{ points: [P(40, 20), P(40, 60)] }, { points: [A, B] }, { points: [B, C] }, { points: [C, D] }, { points: [D, A] }],
+    })
+    expect(made.result?.status, made.result?.message).toBe('ok')
+    expect(made.closed?.map((c) => c.on)).toEqual(['curve', 'curve'])
+    expect(made.patches?.length).toBe(2)
+    expect(made.openEnds).toBeUndefined()
+  })
+
+  it('meets two open ends within close at their middle, and leaves them without it', async () => {
+    const loop = [{ points: [A, B] }, { points: [B, C] }, { points: [C, D] }, { points: [D, off(A, -0.85, -0.85)] }]
+    expect((await refused('reverse.network.create', { curves: loop })).message).toMatch(/2 curve ends meet no other/)
+    const made = await run<Made & { closed?: { mm: number; on: string }[] }>('reverse.network.create', { name: 'Closed', curves: loop, close: 1.5 })
+    expect(made.result?.status, made.result?.message).toBe('ok')
+    expect(made.closed?.length).toBe(1)
+    expect(made.closed![0].on).toBe('end')
+    expect(made.closed![0].mm).toBeGreaterThan(1)
+    expect(made.closed![0].mm).toBeLessThan(1.5)
+    expect(made.patches?.length).toBe(1)
+    expect((await refused('reverse.network.create', { curves: loop, close: 6 })).code).toBe('invalid_input')
+  })
+
+  it('holds a node a corner through nodes, and lets it go back to the rule', async () => {
+    // The flat diamond: its side corners turn about 23°, under the rule.
+    const at = { W: P(20, 40), S: P(50, 34), E: P(80, 40), N: P(50, 46) }
+    const loop = [{ points: ['W', 'S'] }, { points: ['S', 'E'] }, { points: ['E', 'N'] }, { points: ['N', 'W'] }]
+    const made = await run<Made>('reverse.network.create', {
+      name: 'Held',
+      nodes: [{ name: 'W', at: at.W }, { name: 'S', at: at.S, corner: true }, { name: 'E', at: at.E }, { name: 'N', at: at.N, corner: true }],
+      curves: loop,
+      fill: 'all',
+    })
+    expect(made.result?.status, made.result?.message).toBe('ok')
+    expect(made.patches?.length).toBe(1)
+    let read = await run<Omit<Read, 'nodes'> & { nodes: { id: number; corner?: boolean }[] }>('reverse.network.read', { feature: 'Held' })
+    expect(read.cells.map((c) => c.sides)).toEqual([4])
+    expect(read.nodes.filter((n) => n.corner === true).map((n) => n.id).sort()).toEqual([made.names!.S, made.names!.N].sort())
+    // Back to the rule, checked: two sides again, nothing changed.
+    const back = await run<Checked>('reverse.network.edit', { feature: 'Held', nodes: [{ node: made.names!.S, corner: null }, { node: made.names!.N, corner: null }], check: true })
+    expect(back.cells[0].refused).toMatch(/two sides/)
+    read = await run<Omit<Read, 'nodes'> & { nodes: { id: number; corner?: boolean }[] }>('reverse.network.read', { feature: 'Held' })
+    expect(read.nodes.filter((n) => n.corner === true).length).toBe(2)
+    // A node given with nothing to do, or with a point too, is refused.
+    expect((await refused('reverse.network.edit', { feature: 'Held', nodes: [{ node: made.names!.S }] })).message).toMatch(/neither a name nor corner/)
+    expect((await refused('reverse.network.edit', { feature: 'Held', nodes: [{ node: made.names!.S, at: at.S, corner: true }] })).message).toMatch(/at or node, not both/)
   })
 })
