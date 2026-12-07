@@ -470,13 +470,66 @@ export function acceptCreases<D extends NetworkDraft>(d: D, indices: readonly nu
   return edited(d, { nodes, curves }, { nextId, suggested: left.length > 0 ? left : null })
 }
 
-/** A strip's span count set — keyed by the lowest id among its curves,
- *  every other key of the strip taken away — or, null, back to Auto. */
-export function setStripSpans<D extends NetworkDraft>(d: D, stripCurves: readonly number[], spans: number | null): D {
-  const next = { ...d.spans }
-  for (const c of stripCurves) delete next[String(c)]
-  if (spans !== null && stripCurves.length > 0) next[String(Math.min(...stripCurves))] = Math.round(spans)
-  return edited(d, { spans: next })
+/** The span count a strip is fitted at, as networkFit reads it from the
+ *  keys: the key of the lowest-id curve of the strip that has one. */
+const givenOf = (keys: Record<string, number>, curves: readonly number[]) => [...curves].sort((a, b) => a - b).map((c) => keys[String(c)]).find((x) => x !== undefined)
+
+/**
+ * The span keys with strip `index` at `spans` (null: Auto) and every other
+ * strip as it was — or why that cannot be. A strip's count is keyed by a
+ * curve in it, and the lowest-id keyed curve wins (networkFit), so a key on
+ * a curve two strips list — a T-node's through-curve, a piece of a side
+ * made of several — sets both, and taking one away moves the other: keyed
+ * by its lowest curve and clearing all of its keys, as this once did, a
+ * strip set at a T-node changed its neighbour without a word, and an agent
+ * matching spans there went six builds without converging. So each strip
+ * set here is keyed by a curve only it runs along, and a neighbour whose
+ * count moves for it is keyed again by its own; a strip with no curve of
+ * its own is refused, not keyed through a neighbour.
+ */
+export function stripSpanKeys(keys: Record<string, number>, strips: readonly (readonly number[])[], index: number, spans: number | null): { spans: Record<string, number> } | { refused: string } {
+  if (!strips[index]) return { refused: `there is no strip ${index} — ${strips.length} strips, 0 to ${strips.length - 1}.` }
+  const listed = new Map<number, number[]>()
+  strips.forEach((curves, i) => {
+    for (const c of curves) listed.set(c, [...(listed.get(c) ?? []), i])
+  })
+  const own = (i: number) => strips[i].filter((c) => listed.get(c)!.length === 1)
+  const want = strips.map((curves, i) => (i === index ? (spans === null ? undefined : Math.round(spans)) : givenOf(keys, curves)))
+  const next = { ...keys }
+  const fix = (i: number): string | null => {
+    for (const c of strips[i]) delete next[String(c)]
+    if (want[i] === undefined) return null
+    const mine = own(i)
+    if (mine.length === 0) {
+      const others = [...new Set(strips[i].flatMap((c) => listed.get(c)!.filter((j) => j !== i)))]
+      return `strip ${i} has no curve of its own: each of its curves (${strips[i].join(', ')}) is also in strip${others.length > 1 ? 's' : ''} ${others.join(', ')}, so its span count cannot be set apart from ${others.length > 1 ? 'theirs' : 'that one’s'} — add a curve across it, or set the count on a neighbouring strip.`
+    }
+    next[String(Math.min(...mine))] = want[i]!
+    return null
+  }
+  const first = fix(index)
+  if (first) return { refused: first }
+  // Each neighbour fixed holds only a key of its own, which no later fix
+  // takes away: every strip is fixed once at most.
+  const done = new Set([index])
+  for (let round = 0; round < strips.length; round++) {
+    const off = strips.findIndex((curves, i) => !done.has(i) && givenOf(next, curves) !== want[i])
+    if (off < 0) break
+    done.add(off)
+    const why = fix(off)
+    if (why) return { refused: `setting strip ${index} moves strip ${off}, and ${why}` }
+  }
+  const wrong = strips.findIndex((curves, i) => givenOf(next, curves) !== want[i])
+  if (wrong >= 0) return { refused: `strip ${wrong} could not be kept at its count while strip ${index} is set.` }
+  return { spans: next }
+}
+
+/** A strip's span count set, by its index among the report's strips (their
+ *  curves), every other strip kept at its count — or, null, back to Auto
+ *  (stripSpanKeys). Where that cannot be, the draft as it was. */
+export function setStripSpans<D extends NetworkDraft>(d: D, strips: readonly (readonly number[])[], index: number, spans: number | null): D {
+  const keyed = stripSpanKeys(d.spans, strips, index, spans)
+  return 'refused' in keyed ? d : edited(d, { spans: keyed.spans })
 }
 
 /** A region filled, by a point inside it. */

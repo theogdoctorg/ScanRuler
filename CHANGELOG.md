@@ -7,6 +7,34 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A strip's span count is set without moving another's, and a curve in
+  two strips asks which** (2026-12-06, Reverse engineer). A strip's count is
+  keyed by a curve in it, and the fit reads the lowest keyed one, so a key
+  on a curve two strips list — a T-node's through-curve, a piece of a side
+  made of several — set both; setting a strip keyed it by its lowest curve
+  and cleared every other key it held, and `reverse.network.edit` set the
+  first strip that listed the curve. On a moulded shell an agent matching
+  spans across a T-node landed on the wrong strip and broke a dozen seams,
+  and went six builds without converging. Each strip set — by the command,
+  the network box or the wheel over a curve — is now keyed by a curve only
+  it runs along, and a neighbour whose count would move is keyed again by
+  its own; a strip with none is refused by name. `set` takes `strip` (its
+  index in `reverse.network.read`), and a curve in two strips is refused
+  without it, the strips named with their counts; the read gives such a
+  curve `strips` in place of `strip`.
+- **A network's read gives each patch's tightest bend beside the scan's**
+  (2026-12-06, Reverse engineer). A thicken refused at a radius left an
+  agent to find out whether the part has that round or the patch follows
+  the scan's noise next to a node: on a moulded shell the fit "bent at
+  R1.29" where the scan's round, measured afterwards, was R2.8–3.7, and
+  about forty calls of fairing, spans and scan edits went in first.
+  `reverse.network.read` now gives each patch's `bend`: its tightest
+  principal radius, where and which way, and `scanRadius`, the scan's
+  radius at that point in the same direction from a quadric over the
+  network's own points (so never a thin wall's other skin). On a cylinder
+  of R20 through 0.01 mm noise the 4 × 4-span patches bend at R11.6–17.6 by
+  their corners, and the scan beside them reads R17.2–19.8.
+
 - **A patch network can be given by its corners, with named points, and
   read before it is made** (2026-12-05, Reverse engineer). An agent drawing
   a network had to land each curve's ends within 0.5 mm of the curves given

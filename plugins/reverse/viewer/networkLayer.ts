@@ -1109,7 +1109,7 @@ export class NetworkLayer {
     e.preventDefault()
     e.stopImmediatePropagation()
     const next = Math.max(SPANS_MIN, Math.min(SPANS_MAX, strip.spans + (e.deltaY < 0 ? 1 : -1)))
-    if (next !== strip.spans) this.edit((x) => setStripSpans(x, strip.curves, next))
+    if (next !== strip.spans) this.edit((x) => setStripSpans(x, this.report!.strips.map((st) => st.curves), this.report!.strips.indexOf(strip), next))
   }
 
   /** A key with the network's box open: true when it was the network's. */

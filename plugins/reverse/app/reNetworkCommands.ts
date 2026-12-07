@@ -24,7 +24,7 @@ import type { NetworkReport } from '../core/networkBody'
 import { CORNER_DEG, faceTurns, readCells } from '../core/networkCells'
 import { suggestCreases } from '../core/networkCreases'
 import { type CurveTrace, SPANS_MAX, SPANS_MIN, traceCurve } from '../core/networkCurve'
-import { addCurve, addPatch, addSeeds, cloneData, emptyNetworkDraft, insertGrip, moveGrip, moveNode, networkDraftOf, networkReady, removeCurve, removeGrip, removeNode, removeSeed, setNetworkFit, setStripSpans, splitCurve, setG2, toggleCrease } from '../state/reNetworkDraft'
+import { addCurve, addPatch, addSeeds, cloneData, emptyNetworkDraft, insertGrip, moveGrip, moveNode, networkDraftOf, networkReady, removeCurve, removeGrip, removeNode, removeSeed, setNetworkFit, setStripSpans, splitCurve, stripSpanKeys, setG2, toggleCrease } from '../state/reNetworkDraft'
 import type { NetworkDraft } from '../state/reTypes'
 import { networkStatus } from '../ui/NetworkEditor'
 import { barOut, bodiesChanged, bodyRows, failures } from './reCommandAnswers'
@@ -117,9 +117,9 @@ const PATCHES_SAID =
   'Patches by their corners: [{ corners: [point | name | { node }, …] (3–6, in order round it), sides?: [[points], …] (per side, from corner i), at?: a point inside }]. Each side is the curve already joining its corners, or one drawn along the scan; the cell’s corners are those given, not the 30° rule.'
 const patchesListed: JsonSchema = { type: 'array', description: PATCHES_SAID }
 
-const checkIn = bool('true: change nothing — answer what the network would be: cells (sides, corners or why refused), unfilled, openEnds each with its nearest node and curve, faces with the turn at each node, near30 (corners turning 20–40°, which noise can flip).')
+const checkIn = bool('true: change nothing; answer the cells, unfilled, openEnds, faces with their turns, near30.')
 
-const continuityIn = enumOf(['G1', 'G2'], 'G2: the patches either side meet curvature-continuous as well as tangent — a moulded blend into a flat face, where tangent alone leaves a jump in curvature; G1 (absent): tangent only. A true radius meets its faces tangent only: G2 on its edges pulls the patch off the scan. Ignored on a crease; held only where both patches have 3 spans or more across the curve (reverse.network.read answers g2Held: false where it was not).')
+const continuityIn = enumOf(['G1', 'G2'], 'G2: curvature-continuous as well as tangent — a moulded blend’s edges, never a true radius’s; G1 (absent): tangent. Off a crease, with 3+ spans across (else g2Held: false).')
 
 /** An edge pick listed shallow, as facePickIn lists a face: checked when
  *  the command runs. */
@@ -793,6 +793,7 @@ const patchRow = (p: NetworkReport['patches'][number], i: number, full: boolean)
   max: r4(p.max),
   misfit: r4(p.misfit),
   net: [p.net.u, p.net.v],
+  ...(p.bend ? { bend: full ? { radius: sig3(p.bend.radius), at: at4(p.bend.at), toward: at4(p.bend.toward), scanRadius: p.bend.scanRadius === null ? null : sig3(p.bend.scanRadius), window: r4(p.bend.window), points: p.bend.points } : { radius: sig3(p.bend.radius), scanRadius: p.bend.scanRadius === null ? null : sig3(p.bend.scanRadius) } } : {}),
   ...(full ? { seed: at4(p.seed), points: p.points, worst: p.worst.slice(0, WORST_SHOWN).map((w) => ({ at: at4(w.at), off: r4(w.off) })), ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides, corners: p.corners } : {}),
 })
 
@@ -936,6 +937,7 @@ interface SetIn {
   crease?: boolean
   continuity?: 'G1' | 'G2'
   spans?: number | null
+  strip?: number
   along?: CurveIn['along'] | null
   side?: CurveIn['side'] | null
 }
@@ -973,6 +975,7 @@ const editIn = (whole: boolean) =>
             crease: bool('true: the patches either side meet at an angle; false: tangent.'),
             continuity: continuityIn,
             spans: oneOf([spansIn, { type: 'null' }], 'The span count of the strip the curve runs along; null: Auto.'),
+            strip: int('Its strip (read index), if in several.', { minimum: 0 }),
             along: oneOf([whole ? alongWhole : alongListed, { type: 'null' }], 'A body’s edge the curve runs along; null lets it go.'),
             side: oneOf([whole ? sideWhole : sideListed, { type: 'null' }], 'A body’s face the patch beside the curve meets; null lets it go.'),
           },
@@ -1052,22 +1055,40 @@ export const networkEdit: Command<EditIn> = {
     for (const [k, g] of (grips ?? []).entries()) curveOf(g.curve, `grips[${k}]`)
     const gone = new Set([...(remove?.curves ?? []), ...f.curves.filter((c) => remove?.nodes?.some((n) => n === c.from || n === c.to)).map((c) => c.id)])
     for (const [k, x] of (set ?? []).entries()) if (gone.has(x.curve)) invalid(`set[${k}]: curve ${x.curve} is removed in the same edit.`)
+    // Spans: the strip each set names, the curve's only one or the one
+    // given, every other strip's count kept — refused before anything
+    // changes. The strips are the last build's, keyed by curves of the
+    // feature's own: a split cell's spokes are made again with every build.
+    const strips = (reportOf(f.id)?.strips ?? []).map((st) => st.curves.filter((c) => curveIds.has(c)))
+    const stripOfSet = new Map<number, number>()
+    let keys = { ...f.spans }
+    for (const [k, x] of (set ?? []).entries()) {
+      if (x.strip !== undefined && x.spans === undefined) invalid(`set[${k}]: strip goes with spans — it says which strip's span count is set.`)
+      if (x.spans === undefined) continue
+      const listing = strips.flatMap((curves, i) => (curves.includes(x.curve) ? [i] : []))
+      const counts = (ids: number[]) => ids.map((i) => `${i} (${reportOf(f.id)!.strips[i].auto ? 'Auto, ' : ''}${reportOf(f.id)!.strips[i].spans} spans)`).join(', ')
+      if (x.strip !== undefined && !listing.includes(x.strip)) invalid(`set[${k}]: curve ${x.curve} is ${listing.length > 0 ? `in strip${listing.length > 1 ? 's' : ''} ${listing.join(', ')}` : 'in no strip of the last build'}, not strip ${x.strip}.`)
+      if (x.strip === undefined && listing.length > 1) invalid(`set[${k}]: curve ${x.curve} is in strips ${counts(listing)} — give strip to say which one's span count is set.`)
+      const st = x.strip ?? listing[0]
+      if (st === undefined) continue
+      const keyed = stripSpanKeys(keys, strips, st, x.spans)
+      if ('refused' in keyed) invalid(`set[${k}]: ${keyed.refused}`)
+      else keys = keyed.spans
+      stripOfSet.set(k, st)
+    }
     for (const [k, g] of (grips ?? []).entries()) if (gone.has(g.curve)) invalid(`grips[${k}]: curve ${g.curve} is removed in the same edit.`)
     if (Array.isArray(unfill)) for (const [k, i] of unfill.entries()) if (i >= f.cells.length) throw new CommandError('not_found', `unfill[${k}]: ${f.name} has ${f.cells.length} cells — 0 to ${f.cells.length - 1}.`)
 
     const s = await ready()
     const pl = new Placing(scanPaths(s), networkDraftOf(f), snap)
-    const strips = reportOf(f.id)?.strips ?? []
     // set: each curve's fields.
     for (const [k, x] of (set ?? []).entries()) {
       const c = pl.d.curves.find((y) => y.id === x.curve)!
       if (x.crease !== undefined && (c.crease === true) !== x.crease) pl.d = toggleCrease(pl.d, x.curve)
       if (x.continuity !== undefined) pl.d = setG2(pl.d, x.curve, x.continuity === 'G2')
       if (x.spans !== undefined) {
-        // Keyed by a curve of the feature's own: a split cell's spokes are
-        // made again with every build.
-        const strip = strips.find((st) => st.curves.includes(x.curve))
-        if (strip) pl.d = setStripSpans(pl.d, strip.curves.filter((c) => curveIds.has(c)), x.spans)
+        const strip = stripOfSet.get(k)
+        if (strip !== undefined) pl.d = setStripSpans(pl.d, strips, strip, x.spans)
         else {
           const spans = { ...pl.d.spans }
           if (x.spans === null) delete spans[String(x.curve)]
@@ -1136,7 +1157,7 @@ export const networkRead: Command<{ feature: Ref; detail?: 'brief' | 'full' }> =
   name: 'read',
   title: 'Read a patch network',
   description:
-    'A Patch network as its box reads it after the last build: status (ok, failed with why, not built, suppressed), line (the box’s status line), counts, closed (a solid), worstAngle (degrees, across a tangent curve) and worstGap (mm, between the kernel’s faces along a shared curve); patches (index, cell, rms and max off the scan, misfit — what it misses the scan by beyond the scan’s noise —, the worst points, net, points, dropped, the curves of its sides and its corners’ nodes); cells (each seed with its sides and patches, or why it was refused and where); unfilled (closed regions no seed fills, a point inside each); curves (id, from, to, via, crease, along, side, strip, and where two patches share it gap and angle, or fold on a crease); nodes; strips (spans, auto, curves); corners (where three, five or six patches meet, or four whose tangency could not be held, with their angle); openEnds; lost (curves with no path along the scan). detail "brief": status, line, counts, closed, worst, the patches’ rms, max, misfit and net, the cells refused and unfilled. Ids and indices are what reverse.network.edit names. Changes nothing.',
+    'A Patch network as its box reads it after the last build: status (ok, failed with why, not built, suppressed), line (the box’s status line), counts, closed (a solid), worstAngle (degrees, across a tangent curve) and worstGap (mm, between the kernel’s faces along a shared curve); patches (index, cell, rms and max off the scan, misfit — what it misses the scan by beyond the scan’s noise —, bend — the patch’s tightest radius, where and which way, beside the scan’s radius there the same way from the network’s own points (scanRadius, negative bending the other way, 10000 flat): a thicken refused at a radius the scan does not have is the fit following noise —, the worst points, net, points, dropped, the curves of its sides and its corners’ nodes); cells (each seed with its sides and patches, or why it was refused and where); unfilled (closed regions no seed fills, a point inside each); curves (id, from, to, via, crease, along, side, strip — or strips, where it is in more than one, as a T-node’s through-curve is: set spans names which —, and where two patches share it gap and angle, or fold on a crease); nodes; strips (spans, auto, curves); corners (where three, five or six patches meet, or four whose tangency could not be held, with their angle); openEnds; lost (curves with no path along the scan). detail "brief": status, line, counts, closed, worst, the patches’ rms, max, misfit, net and bend (radius, scanRadius), the cells refused and unfilled. Ids and indices are what reverse.network.edit names. Changes nothing.',
   input: obj({ feature: featureRef('patch network'), detail: enumOf(['brief', 'full'], 'full (the default): everything; brief: the reading in short.') }, ['feature']),
   readOnly: true,
   run: async ({ feature, detail = 'full' }) => {
@@ -1166,9 +1187,9 @@ export const networkRead: Command<{ feature: Ref; detail?: 'brief' | 'full' }> =
     const refused = report ? refusedOut(report) : []
     if (detail === 'brief') return { ...head, ...(report ? { patches: report.patches.map((p, i) => ({ ...patchRow(p, i, false), cell: cellOfPatch.get(i) ?? null })) } : {}), ...(refused.length > 0 ? { refused } : {}), ...(unfilled.length > 0 ? { unfilled } : {}) }
     const shared = new Map((report?.curves ?? []).map((c) => [c.curve, c]))
-    const stripOf = new Map<number, number>()
+    const stripsOf = new Map<number, number[]>()
     report?.strips.forEach((st, i) => {
-      for (const c of st.curves) stripOf.set(c, i)
+      for (const c of st.curves) stripsOf.set(c, [...(stripsOf.get(c) ?? []), i])
     })
     const open = openEnds(f)
     const outcome = (i: number) => report?.cells[i]
@@ -1184,7 +1205,7 @@ export const networkRead: Command<{ feature: Ref; detail?: 'brief' | 'full' }> =
       ...(report ? { unfilled } : {}),
       curves: f.curves.map((c) => {
         const sh = shared.get(c.id)
-        const strip = stripOf.get(c.id)
+        const inStrips = stripsOf.get(c.id) ?? []
         return {
           id: c.id,
           from: c.from,
@@ -1194,7 +1215,7 @@ export const networkRead: Command<{ feature: Ref; detail?: 'brief' | 'full' }> =
           ...(c.continuity === 'G2' ? { continuity: 'G2' } : {}),
           ...(c.along ? { along: { body: c.along.body, edge: { mid: at4(c.along.edge.mid), length: round3(c.along.edge.length) } } } : {}),
           ...(c.side ? { side: { body: c.side.body, face: { kind: c.side.face.kind, centroid: at4(c.side.face.centroid) }, mode: c.side.mode } } : {}),
-          ...(strip !== undefined ? { strip } : {}),
+          ...(inStrips.length === 1 ? { strip: inStrips[0] } : inStrips.length > 1 ? { strips: inStrips } : {}),
           ...(sh ? { gap: sig3(sh.gap), ...(sh.crease ? { fold: r4(sh.angle) } : { angle: r4(sh.angle), ...(sh.jump !== undefined ? { jump: sig3(sh.jump), jumpShare: r4(sh.jumpShare ?? 0) } : {}), ...(sh.g2 === false ? { g2Held: false } : {}) }) } : {}),
         }
       }),

@@ -23,6 +23,7 @@ import type { Shape, ReKernel } from './kernel'
 import type { KernelMesh } from './kernelTypes'
 import type { CellOutcome, NetworkReading } from './network'
 import type { FittedPatch, NetworkFitResult } from './networkFit'
+import type { PatchBend } from './networkBend'
 import { curvePoint, DEGREE, patchPoint } from './networkSpline'
 import { isTrap } from './kernelOps'
 import { GRID_AREA_SLACK, GRID_RETRIES, gridArea } from './surfaceFit'
@@ -49,7 +50,7 @@ export interface NetworkReport {
   /** Each patch: how it sits on its points, its net, the curves of its
    *  four sides and its corners' nodes, and the patch sampled PATCH_GRID ×
    *  PATCH_GRID — what the viewport picks and outlines it by. */
-  patches: { seed: Vec3; rms: number; max: number; misfit: number; net: { u: number; v: number }; points: number; worst: { at: Vec3; off: number }[]; dropped?: number; sides: number[][]; corners: number[]; grid: Float32Array }[]
+  patches: { seed: Vec3; rms: number; max: number; misfit: number; net: { u: number; v: number }; points: number; worst: { at: Vec3; off: number }[]; dropped?: number; sides: number[][]; corners: number[]; bend?: PatchBend; grid: Float32Array }[]
   cells: CellOutcome[]
   /** Closed regions of three to six sides no seed fills — Fill all's. */
   unfilled: { seed: Vec3; sides: number }[]
@@ -86,7 +87,7 @@ export function emptyReport(reading: NetworkReading): NetworkReport {
   if (!fit) return { patches: [], cells: reading.outcomes, unfilled: reading.cells.unfilled, curves: [], corners: [], strips: [], lost: reading.traced.lost, ...splitOf(reading), bodies: [], closed: false, worstAngle: 0, worstGap: 0, ms: { ...reading.ms, faces: 0 } }
   const curves = fit.shared.map((s) => ({ curve: s.curve, gap: s.gap, angle: s.angle, ...(s.jump !== undefined ? { jump: s.jump, jumpShare: s.jumpShare } : {}), ...(s.g2 !== undefined ? { g2: s.g2 } : {}), crease: s.crease }))
   return {
-    patches: fit.patches.map((p) => ({ seed: p.seed, rms: p.rms, max: p.max, misfit: p.misfit, net: { u: p.net.nu, v: p.net.nv }, points: p.points, worst: p.worst, ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides.map((s) => s.edges.map((h) => h.curve)), corners: p.corners, grid: sampled(p) })),
+    patches: fit.patches.map((p) => ({ seed: p.seed, rms: p.rms, max: p.max, misfit: p.misfit, net: { u: p.net.nu, v: p.net.nv }, points: p.points, worst: p.worst, ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides.map((s) => s.edges.map((h) => h.curve)), corners: p.corners, ...(p.bend ? { bend: p.bend } : {}), grid: sampled(p) })),
     cells: reading.outcomes,
     unfilled: reading.cells.unfilled,
     curves,
@@ -304,7 +305,7 @@ export function networkBody(k: ReKernel, reading: NetworkReading): { shape: Shap
       faceOf.set(f.hash, best)
     }
     const report: NetworkReport = {
-      patches: fit.patches.map((p) => ({ seed: p.seed, rms: p.rms, max: p.max, misfit: p.misfit, net: { u: p.net.nu, v: p.net.nv }, points: p.points, worst: p.worst, ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides.map((s) => s.edges.map((h) => h.curve)), corners: p.corners, grid: sampled(p) })),
+      patches: fit.patches.map((p) => ({ seed: p.seed, rms: p.rms, max: p.max, misfit: p.misfit, net: { u: p.net.nu, v: p.net.nv }, points: p.points, worst: p.worst, ...(p.dropped !== undefined ? { dropped: p.dropped } : {}), sides: p.sides.map((s) => s.edges.map((h) => h.curve)), corners: p.corners, ...(p.bend ? { bend: p.bend } : {}), grid: sampled(p) })),
       cells: reading.outcomes,
       unfilled: reading.cells.unfilled,
       curves: shared,

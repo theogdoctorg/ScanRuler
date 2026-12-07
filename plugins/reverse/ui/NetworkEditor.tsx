@@ -88,7 +88,7 @@ export function NetworkFields({ d }: { d: NetworkDraftOpen }) {
         <span>{label}</span>
         <span className="unitfield">
           <label className="checkrow" title="The strip's span count chosen by the fit: 4, and more only where a patch on it misses the scan by more than the tolerance beyond its noise, while that helps — up to 20">
-            <input type="checkbox" data-test={`${testId}-auto`} checked={strip.auto} onChange={(e) => edit((x) => setStripSpans(x, strip.curves, e.target.checked ? null : strip.spans))} />
+            <input type="checkbox" data-test={`${testId}-auto`} checked={strip.auto} onChange={(e) => edit((x) => setStripSpans(x, report!.strips.map((st) => st.curves), report!.strips.indexOf(strip), e.target.checked ? null : strip.spans))} />
             <span>Auto</span>
           </label>
           <NumberInput
@@ -100,7 +100,7 @@ export function NetworkFields({ d }: { d: NetworkDraftOpen }) {
             onCommit={(typed) => {
               if (typed === null) return
               const v = Math.max(SPANS_MIN, Math.min(SPANS_MAX, Math.round(typed)))
-              if (v !== strip.spans) edit((x) => setStripSpans(x, strip.curves, v))
+              if (v !== strip.spans) edit((x) => setStripSpans(x, report!.strips.map((st) => st.curves), report!.strips.indexOf(strip), v))
             }}
             style={{ width: 52 }}
           />

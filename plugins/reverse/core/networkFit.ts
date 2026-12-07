@@ -68,6 +68,7 @@ import type { Vec3 } from '../../../src/core/types'
 import type { CellSide, GraphNode, HalfEdge } from './networkCells'
 import { autoSpans, type CurveFit, type CurvePoints, curveSamples, type CurveTrace, DEFAULT_TOLERANCE, endTangent, fitCurve, joinTraces, leavingDirection, reversedPoles, SPANS_MAX, SPANS_MIN } from './networkCurve'
 import { basisAt, curveDerivative, curvePoint, DEGREE, dividedWeights, grevilleOf, normalCurvature, type PatchNet, patchNormal, patchPoint } from './networkSpline'
+import { bendsOf, type PatchBend } from './networkBend'
 
 /** What a slider of 1 means against the data: Fit Surface's own scale. */
 const SMOOTHNESS_SCALE = 1e-2
@@ -197,6 +198,9 @@ export interface FittedPatch {
   misfit: number
   worst: { at: Vec3; off: number }[]
   dropped?: number
+  /** Where the patch bends tightest, and the scan's radius there the same
+   *  way (networkBend): set on the fit that stands, not on Auto's tries. */
+  bend?: PatchBend | null
 }
 
 /** A curve two patches share. */
@@ -402,6 +406,8 @@ export function fitNetwork(input: NetworkFitInput): NetworkFitResult {
     spans = kept
     fit = fitAt(input, strips, spans)
   }
+  const bends = bendsOf(fit.patches.map((p) => p.net), patches.map((p) => p.xyz))
+  fit.patches.forEach((p, i) => (p.bend = bends[i]))
   return fit
 }
 

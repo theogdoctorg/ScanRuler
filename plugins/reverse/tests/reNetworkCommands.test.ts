@@ -32,8 +32,15 @@ const fold = (u: number, v: number): Vec3 => {
   const x = 80 * u - 40
   return [x, 60 * v, Math.abs(x) * Math.tan((15 * Math.PI) / 180)]
 }
+/** A cylinder of R 20 about y, a 64° arc of it. */
+const CYL_R = 20
+const cyl = (u: number, v: number): Vec3 => {
+  const a = (u - 0.5) * 1.12
+  return [CYL_R * Math.sin(a), 60 * v, CYL_R * Math.cos(a)]
+}
 const sheetMesh = gridScan(120, 96, sheet, { noise: NOISE })
 const foldMesh = gridScan(160, 120, fold, { noise: 0.02 })
+const cylMesh = gridScan(120, 120, cyl, { noise: NOISE })
 
 /** The scan the viewport holds — what the commands draw on: its vertices
  *  and, fresh each time, its triangles, as SceneManager hands them out. */
@@ -80,9 +87,9 @@ interface Read {
   closed: boolean
   worstAngle: number
   worstGap: number
-  patches: { patch: number; cell: number; rms: number; max: number; net: [number, number]; sides: number[][]; corners: number[] }[]
+  patches: { patch: number; cell: number; rms: number; max: number; net: [number, number]; sides: number[][]; corners: number[]; bend?: { radius: number; at: Vec3; toward: Vec3; scanRadius: number | null; window: number; points: number } }[]
   cells: { cell: number; sides?: number; patches?: number[]; refused?: string }[]
-  curves: { id: number; from: number; to: number; via: Vec3[]; crease?: true; continuity?: 'G2'; strip?: number; gap?: number; angle?: number; fold?: number; jump?: number; jumpShare?: number; g2Held?: false }[]
+  curves: { id: number; from: number; to: number; via: Vec3[]; crease?: true; continuity?: 'G2'; strip?: number; strips?: number[]; gap?: number; angle?: number; fold?: number; jump?: number; jumpShare?: number; g2Held?: false }[]
   nodes: { id: number; at: Vec3 }[]
   strips: { strip: number; spans: number; auto: boolean; curves: number[] }[]
   openEnds?: unknown[]
@@ -92,7 +99,7 @@ const U = [0.15, 0.5, 0.85]
 const V = [0.15, 0.5, 0.85]
 /** A 2 × 2 grid as an agent writes it: the three lines along u, then the
  *  three along v through their points. */
-const grid = () => [...V.map((v) => ({ points: U.map((u) => sheet(u, v)) })), ...U.map((u) => ({ points: V.map((v) => sheet(u, v)) }))]
+const grid = (at: (u: number, v: number) => Vec3 = sheet) => [...V.map((v) => ({ points: U.map((u) => at(u, v)) })), ...U.map((u) => ({ points: V.map((v) => at(u, v)) }))]
 
 describe('patch network commands', () => {
   it('lists each command within what an agent’s client takes', () => {
@@ -297,5 +304,73 @@ describe('creases suggested', () => {
     expect(crease.crease).toBe(true)
     expect(crease.fold).toBeGreaterThan(25)
     expect(crease.fold).toBeLessThan(35)
+  })
+})
+
+describe('network strips and bends', () => {
+  beforeAll(() => open(sheetMesh, 'sheet.stl'))
+
+  it('sets the span count of one strip at a T-node, refusing the curve without naming which, and keeps the other’s', async () => {
+    // The 2 × 2 grid with the lower-left cell split by a line at u 0.325:
+    // its upper end lands on the middle line, a T-node, so the upper-left
+    // patch's lower side is two curves, each also a small patch's side.
+    const made = await run<Made>('reverse.network.create', { name: 'Hood', curves: [...grid(), { points: [sheet(0.325, 0.15), sheet(0.325, 0.5)] }], fill: 'all' })
+    expect(made.result?.status, made.result?.message).toBe('ok')
+    let read = await run<Read>('reverse.network.read', { feature: 'Hood' })
+    const shared = read.curves.find((c) => (c.strips?.length ?? 0) > 1)
+    expect(shared, 'a curve two strips list').toBeDefined()
+    const [a, b] = shared!.strips!
+    // Without a strip: refused, the strips named with their counts.
+    expect((await refused('reverse.network.edit', { feature: 'Hood', set: [{ curve: shared!.id, spans: 6 }] })).message).toMatch(new RegExp(`curve ${shared!.id} is in strips ${a} \\(.*\\), ${b} .*give strip`))
+    // A strip the curve is not in: refused.
+    const other = read.strips.find((s) => !s.curves.includes(shared!.id))!.strip
+    expect((await refused('reverse.network.edit', { feature: 'Hood', set: [{ curve: shared!.id, spans: 6, strip: other }] })).message).toMatch(/not strip/)
+    // Each strip set in turn: the one named takes the count, the other keeps its own.
+    const done = await run<Made>('reverse.network.edit', { feature: 'Hood', set: [{ curve: shared!.id, spans: 7, strip: a }] })
+    expect(done.result?.status, done.result?.message).toBe('ok')
+    read = await run<Read>('reverse.network.read', { feature: 'Hood' })
+    expect(read.strips[a]).toMatchObject({ spans: 7, auto: false })
+    const bBefore = read.strips[b]
+    await run('reverse.network.edit', { feature: 'Hood', set: [{ curve: shared!.id, spans: 5, strip: b }] })
+    read = await run<Read>('reverse.network.read', { feature: 'Hood' })
+    expect(read.strips[b]).toMatchObject({ spans: 5, auto: false })
+    expect(read.strips[a]).toMatchObject({ spans: 7, auto: false })
+    expect(bBefore.spans === 5 && !bBefore.auto).toBe(false)
+  })
+
+  it('reads each patch’s tightest bend beside the scan’s, on a cylinder: the scan’s R 20 the same way, the fit’s tighter by its corners', async () => {
+    await open(cylMesh, 'cylinder.stl')
+    try {
+      const made = await run<Made>('reverse.network.create', { name: 'Barrel', curves: grid(cyl), fill: 'all' })
+      expect(made.result?.status, made.result?.message).toBe('ok')
+      const read = await run<Read>('reverse.network.read', { feature: 'Barrel' })
+      expect(read.patches.length).toBe(4)
+      for (const p of read.patches) {
+        const bend = p.bend!
+        expect(bend, `patch ${p.patch}`).toBeDefined()
+        // The patch's tightest spot sits by a corner, where a 4 × 4-span fit
+        // through 0.01 mm noise has few points to hold it: R 11.6–17.6 here
+        // (checked against normalCurvature), never looser than the cylinder
+        // — the tightest is a maximum. The scan's read beside it stays near
+        // R 20 (17.2 at the network's own corner, where its window holds
+        // half the points) and looser than the fit's: what tells a fit
+        // following noise from a round the part has.
+        expect(bend.radius).toBeGreaterThan(0.5 * CYL_R)
+        expect(bend.radius).toBeLessThan(1.05 * CYL_R)
+        expect(bend.scanRadius).not.toBeNull()
+        expect(bend.scanRadius!).toBeGreaterThan(0.8 * CYL_R)
+        expect(bend.scanRadius!).toBeLessThan(1.1 * CYL_R)
+        expect(bend.scanRadius!).toBeGreaterThan(bend.radius)
+        // Towards the axis: against the point's own radial direction.
+        const radial = [bend.at[0], 0, bend.at[2]]
+        const l = Math.hypot(radial[0], radial[2])
+        expect(-(bend.toward[0] * radial[0] + bend.toward[2] * radial[2]) / l).toBeGreaterThan(0.95)
+      }
+      // Brief carries the two radii.
+      const brief = await run<{ patches: { bend?: { radius: number; scanRadius: number | null } }[] }>('reverse.network.read', { feature: 'Barrel', detail: 'brief' })
+      expect(brief.patches[0].bend?.radius).toBeGreaterThan(0.5 * CYL_R)
+    } finally {
+      await open(sheetMesh, 'sheet.stl')
+    }
   })
 })
