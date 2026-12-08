@@ -472,7 +472,7 @@ export async function sessionState() {
     ...(pageStale() ? { stale: { since: pageStale(), note: STALE_PAGE } } : {}),
     // unsaved: changes since the project was last saved or opened, as the
     // top bar says it; holds: the work a replace would lose, counted.
-    project: { name: s.projectName, unsaved: projectUnsaved(), holds: sessionHolds() },
+    project: { name: s.projectName, openedFrom: s.openedFrom, unsaved: projectUnsaved(), holds: sessionHolds() },
     workspace: publicWorkspace(useShell.getState().workspace),
     busy: sessionBusy(),
     running: running?.name ?? null,

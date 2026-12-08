@@ -33,11 +33,11 @@ describe('what the session holds', () => {
   })
 
   it('counts its work in session.state, and names it with the project in a refusal', async () => {
-    expect((await run<Project>('session.state')).project).toEqual({ name: null, unsaved: null, holds: {} })
+    expect((await run<Project>('session.state')).project).toEqual({ name: null, openedFrom: null, unsaved: null, holds: {} })
     await run('element.fit', { kind: 'plane', at: { point: [0, 0, 20] } })
     await run('element.fit', { kind: 'plane', at: { point: [20, 0, 0] } })
     useStore.getState().setProjectName('Sigma')
-    expect((await run<Project>('session.state')).project).toEqual({ name: 'Sigma', unsaved: null, holds: { elements: 2 } })
+    expect((await run<Project>('session.state')).project).toEqual({ name: 'Sigma', openedFrom: null, unsaved: null, holds: { elements: 2 } })
     const e = await refused('scan.open', { bytes: BOX, name: 'box.stl' })
     expect(e.code).toBe('invalid_state')
     expect(e.message).toContain('2 elements in the project “Sigma”')

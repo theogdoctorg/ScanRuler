@@ -97,6 +97,8 @@ interface AppState {
    *  goes by the scan's or the image's name. It is the project's, not the
    *  scan's: a scan opened into a named project keeps the name. */
   projectName: string | null
+  /** The name of the project file the session was opened from, or null. */
+  openedFrom: string | null
   setProjectName: (name: string | null) => void
   fileName: string | null
   vertexCount: number
@@ -613,6 +615,7 @@ export const NO_SCAN_SIZE = 50
 
 export const useStore = create<AppState>()((set, get) => ({
   projectName: null,
+  openedFrom: null,
   setProjectName: (name) => set({ projectName: name?.trim() || null }),
   fileName: null,
   ...freshScanState(),

@@ -7,6 +7,12 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Agents see which project file is open** (2026-12-07). `session.state`
+  has `project.openedFrom`, the name of the project file the page opened, by
+  hand or by a command, and `scanruler_status` gives it under `session`.
+  Before, only the status line said it, and an agent took `lastProject`, the
+  server’s own record, for the open file.
+
 - **A strip's span count is set without moving another's, and a curve in
   two strips asks which** (2026-12-06, Reverse engineer). A strip's count is
   keyed by a curve in it, and the fit reads the lowest keyed one, so a key

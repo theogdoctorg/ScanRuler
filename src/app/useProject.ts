@@ -203,6 +203,8 @@ export function useProject({
 
       sceneRef.current?.frameAll()
       useStore.setState({
+        // A recovered copy is not a file the person has.
+        openedFrom: recovered ? null : file.name,
         busy: false,
         statusText: `Project opened — ${file.name}.${lostSurfaces(lost)}${unowned.length > 0 ? ' It also holds work this build has no workspace for; that is kept, and saved with the project.' : ''}`,
       })

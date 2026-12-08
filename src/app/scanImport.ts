@@ -115,6 +115,8 @@ export function scanImport({ clientRef, sceneRef, sources, imports, maps, clearP
     // survive the swap.
     useMark.getState().reset()
     sources.current.scan = prepared?.source ?? null
+    // Another scan is no longer the project that was opened.
+    useStore.setState({ openedFrom: null })
     store.beginLoad(prepared?.source.name ?? '')
     useStore.setState({ scanColors: Boolean(prepared?.mesh.colors) })
     if (prepared) {
