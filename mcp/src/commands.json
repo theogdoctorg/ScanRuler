@@ -1,6 +1,6 @@
 {
-  "app": "0.12.3",
-  "saved": "2026-12-03T20:15:56.246Z",
+  "app": "0.15.1",
+  "saved": "2026-12-14T05:35:52.385Z",
   "commands": [
     {
       "name": "align.auto",
@@ -4666,7 +4666,7 @@
     {
       "name": "session.state",
       "title": "Read the session",
-      "description": "The whole session as JSON: the app and its plugins, the project (name, unsaved, holds), the workspace on screen, busy, the scan (file, units, counts, bounding box, centre, size, alignment), every element with its fit, every dimension with value, limit and verdict, the sections, what is open in the panels, the deviation, wall thickness and 2D state with their statistics, the guided hint, the undo history and ui.units. Trap: the screen may show inches; every answer here is in millimetres, angles in degrees. Read it before acting and after.",
+      "description": "The whole session as JSON: the app and its plugins, the project (name; openedFrom, the name of the project file it was opened from; unsaved; holds), the workspace on screen, busy, the scan (file, units, counts, bounding box, centre, size, alignment), every element with its fit, every dimension with value, limit and verdict, the sections, what is open in the panels, the deviation, wall thickness and 2D state with their statistics, the guided hint, the undo history and ui.units. Trap: the screen may show inches; every answer here is in millimetres, angles in degrees. Read it before acting and after.",
       "input": {
         "type": "object",
         "properties": {},
